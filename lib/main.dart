@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_exit.dart' as app_exit;
 import 'game/arcane_game.dart';
+import 'game/audio_service.dart';
 import 'game/game_models.dart';
 import 'game/game_providers.dart';
 
@@ -14,11 +15,14 @@ void main() {
 }
 
 class ArcaneApp extends StatelessWidget {
-  const ArcaneApp({super.key});
+  const ArcaneApp({super.key, this.audioService});
+
+  final AudioService? audioService;
 
   @override
   Widget build(BuildContext context) {
     return ProviderScope(
+      overrides: [audioServiceProvider.overrideWithValue(audioService)],
       child: MaterialApp(
         title: 'Arcane Sword & Sorcery',
         debugShowCheckedModeBanner: false,

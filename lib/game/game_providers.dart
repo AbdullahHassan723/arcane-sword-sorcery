@@ -2,7 +2,11 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'arcane_game.dart';
+import 'audio_service.dart';
 import 'game_models.dart';
+
+/// Optional audio service override, primarily for widget tests.
+final audioServiceProvider = Provider<AudioService?>((ref) => null);
 
 /// Riverpod notifier holding the latest UI snapshot from [ArcaneGame].
 class HudStateNotifier extends Notifier<HudState> {
@@ -23,6 +27,7 @@ final hudStateProvider = NotifierProvider<HudStateNotifier, HudState>(
 /// Shared [ArcaneGame] instance provider.
 final arcaneGameProvider = Provider<ArcaneGame>((ref) {
   final game = ArcaneGame(
+    audioService: ref.watch(audioServiceProvider),
     onStateChanged: (snapshot) {
       void apply() {
         if (ref.mounted) {

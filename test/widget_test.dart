@@ -10,6 +10,18 @@ import 'package:arcane_sword_sorcery/game/audio_service.dart';
 import 'package:arcane_sword_sorcery/game/game_models.dart';
 import 'package:arcane_sword_sorcery/main.dart';
 
+Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
+  final stopwatch = Stopwatch()..start();
+  while (finder.evaluate().isEmpty &&
+      stopwatch.elapsed < const Duration(seconds: 10)) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump();
+  }
+  expect(finder, findsOneWidget);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -18,14 +30,10 @@ void main() {
   });
 
   testWidgets('main menu renders with BEGIN RUN and SETTINGS', (tester) async {
-    await tester.pumpWidget(const ArcaneApp());
-    for (var i = 0; i < 10; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-      if (find.text('ARCANE SWORD').evaluate().isNotEmpty) break;
-    }
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('BEGIN RUN'));
 
     expect(find.byType(MaterialApp), findsOneWidget);
     expect(find.text('ARCANE SWORD'), findsOneWidget);
@@ -78,14 +86,10 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ArcaneApp());
-    for (var i = 0; i < 10; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-      if (find.text('BEGIN RUN').evaluate().isNotEmpty) break;
-    }
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('BEGIN RUN'));
 
     await tester.tap(find.text('BEGIN RUN'));
     await tester.pump();
@@ -316,14 +320,10 @@ void main() {
   testWidgets('alt-tabbing mid-run shows PAUSED overlay until RESUME tapped', (
     tester,
   ) async {
-    await tester.pumpWidget(const ArcaneApp());
-    for (var i = 0; i < 10; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-      if (find.text('BEGIN RUN').evaluate().isNotEmpty) break;
-    }
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('BEGIN RUN'));
 
     await tester.tap(find.text('BEGIN RUN'));
     await tester.pump();
