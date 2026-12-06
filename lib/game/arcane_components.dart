@@ -1,0 +1,1254 @@
+import 'dart:math';
+import 'dart:ui';
+
+import 'package:flame/components.dart';
+import 'package:flutter/services.dart';
+
+import 'arcane_game.dart';
+import 'audio_service.dart';
+import 'game_models.dart';
+
+final Paint _pixelPaint = Paint()
+  ..filterQuality = FilterQuality.none
+  ..isAntiAlias = false;
+
+final Paint _whiteFlashPaint = Paint()
+  ..filterQuality = FilterQuality.none
+  ..isAntiAlias = false
+  ..colorFilter = const ColorFilter.mode(Color(0xFFFFFFFF), BlendMode.srcATop);
+
+/// Tiled pixel-art arena floor with camera culling, spawn rune ring, and borders.
+class ArenaFloorComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  ArenaFloorComponent()
+    : super(
+        position: Vector2.zero(),
+        size: Vector2(ArcaneGame.arenaSize.width, ArcaneGame.arenaSize.height),
+        priority: -10,
+      );
+
+  static const double tileSize = 64;
+
+  @override
+  void render(Canvas canvas) {
+    final visible = game.camera.visibleWorldRect;
+    final startX = max(0, (visible.left / tileSize).floor() - 1);
+    final endX = min(
+      (size.x / tileSize).ceil() - 1,
+      (visible.right / tileSize).ceil() + 1,
+    );
+    final startY = max(0, (visible.top / tileSize).floor() - 1);
+    final endY = min(
+      (size.y / tileSize).ceil() - 1,
+      (visible.bottom / tileSize).ceil() + 1,
+    );
+
+    final tiles = game.floorTiles;
+    if (tiles.isNotEmpty) {
+      for (var ty = startY; ty <= endY; ty++) {
+        for (var tx = startX; tx <= endX; tx++) {
+          final h = (tx * 73856093 ^ ty * 19349663) & 0xF;
+          final tileIndex = h < 8
+              ? 0
+              : h < 12
+              ? 1
+              : h < 15
+              ? 2
+              : 3;
+          tiles[tileIndex % tiles.length].render(
+            canvas,
+            position: Vector2(tx * tileSize, ty * tileSize),
+            size: Vector2.all(tileSize),
+            overridePaint: _pixelPaint,
+          );
+        }
+      }
+    } else {
+      canvas.drawRect(size.toRect(), Paint()..color = const Color(0xFF212D25));
+    }
+
+    // Central spawn rune ring
+    final center = Offset(ArcaneGame.arenaCenter.dx, ArcaneGame.arenaCenter.dy);
+    canvas.drawCircle(
+      center,
+      360,
+      Paint()
+        ..color = const Color(0x2EF4D35E)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 6,
+    );
+    canvas.drawCircle(
+      center,
+      344,
+      Paint()
+        ..color = const Color(0x1AF4D35E)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+
+    // Diegetic compass chevrons on the central ring pointing to unclaimed shrines.
+    for (final discovery in game.discoveries) {
+      if (discovery.isRemoved) continue;
+      final dir = Vector2(
+        discovery.position.x - center.dx,
+        discovery.position.y - center.dy,
+      );
+      if (dir.length2 == 0) continue;
+      final ang = atan2(dir.y, dir.x);
+      final markerPos = Offset(
+        center.dx + cos(ang) * 360,
+        center.dy + sin(ang) * 360,
+      );
+      final color = switch (discovery.type) {
+        DiscoveryType.basicMagic => const Color(0xCC5CE1FF),
+        DiscoveryType.strongerSword => const Color(0xCCF4D35E),
+        DiscoveryType.barrier => const Color(0xCC6CD4FF),
+        DiscoveryType.infernoBurst => const Color(0xCCFF6B35),
+      };
+      canvas.save();
+      canvas.translate(markerPos.dx, markerPos.dy);
+      canvas.rotate(ang);
+      final path = Path()
+        ..moveTo(14, 0)
+        ..lineTo(-8, -9)
+        ..lineTo(-4, 0)
+        ..lineTo(-8, 9)
+        ..close();
+      canvas.drawPath(path, Paint()..color = color);
+      canvas.restore();
+    }
+
+    // Arena boundary wall border
+    canvas.drawRect(
+      Rect.fromLTWH(8, 8, size.x - 16, size.y - 16),
+      Paint()
+        ..color = const Color(0xFF5D6478)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 16,
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(16, 16, size.x - 32, size.y - 32),
+      Paint()
+        ..color = const Color(0xFF14101E)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4,
+    );
+  }
+}
+
+/// Floating damage, XP, and notification text.
+class FloatingTextComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  FloatingTextComponent({
+    required Vector2 position,
+    required this.text,
+    required this.color,
+    this.fontSize = 22,
+    this.duration = 0.7,
+  }) : super(position: position, priority: 30);
+
+  final String text;
+  final Color color;
+  final double fontSize;
+  final double duration;
+  late double life = duration;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    life -= dt;
+    position.y -= 38 * dt;
+    if (life <= 0) removeFromParent();
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final alpha = (life / duration).clamp(0.0, 1.0);
+    final paragraph =
+        ParagraphBuilder(
+            ParagraphStyle(
+              textAlign: TextAlign.center,
+              fontSize: fontSize,
+              fontWeight: FontWeight.w900,
+            ),
+          )
+          ..pushStyle(
+            TextStyle(
+              color: color.withValues(alpha: alpha),
+              shadows: [
+                Shadow(blurRadius: 3, color: Color.fromRGBO(0, 0, 0, alpha)),
+              ],
+            ),
+          )
+          ..addText(text);
+    final built = paragraph.build()
+      ..layout(const ParagraphConstraints(width: 240));
+    canvas.drawParagraph(built, const Offset(-120, -14));
+  }
+}
+
+/// Player warrior component with crisp pixel-art animations, auto-sword, and barrier visuals.
+class PlayerComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  PlayerComponent()
+    : super(size: Vector2.all(64), anchor: Anchor.center, priority: 10);
+
+  double swordTimer = 0;
+  double swordAnimation = 0;
+  double swordDirection = 0;
+  bool _swordDamageApplied = false;
+  final Set<EnemyComponent> _swordHits = {};
+
+  bool facingRight = true;
+  bool isMoving = false;
+  double walkAnimTime = 0;
+  double hurtFlashTimer = 0;
+
+  double magicGlowTimer = 0;
+  double infernoGlowTimer = 0;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    swordTimer = max(0, swordTimer - dt);
+    hurtFlashTimer = max(0, hurtFlashTimer - dt);
+    magicGlowTimer = max(0, magicGlowTimer - dt);
+    infernoGlowTimer = max(0, infernoGlowTimer - dt);
+
+    if (isMoving) {
+      walkAnimTime += dt;
+    } else {
+      walkAnimTime = 0;
+    }
+
+    if (swordAnimation > 0) {
+      swordAnimation -= dt;
+      // 0.3s total: 0.1s windup (0.3..0.2), 0.1s active (0.2..0.1), 0.1s recovery (0.1..0.0)
+      if (swordAnimation <= 0.2 &&
+          swordAnimation > 0.1 &&
+          !_swordDamageApplied) {
+        _swordDamageApplied = true;
+        game.playSfx(GameSfx.swordSlash);
+        _damageSwordArc();
+      }
+      if (swordAnimation < 0) swordAnimation = 0;
+    }
+  }
+
+  /// Moves the player using keyboard or touch joystick input.
+  void updateMovement(
+    Set<LogicalKeyboardKey> keys,
+    Vector2 joystickInput,
+    double speed,
+    double dt,
+  ) {
+    var x = 0.0;
+    var y = 0.0;
+    if (keys.contains(LogicalKeyboardKey.keyA) ||
+        keys.contains(LogicalKeyboardKey.arrowLeft)) {
+      x -= 1;
+    }
+    if (keys.contains(LogicalKeyboardKey.keyD) ||
+        keys.contains(LogicalKeyboardKey.arrowRight)) {
+      x += 1;
+    }
+    if (keys.contains(LogicalKeyboardKey.keyW) ||
+        keys.contains(LogicalKeyboardKey.arrowUp)) {
+      y -= 1;
+    }
+    if (keys.contains(LogicalKeyboardKey.keyS) ||
+        keys.contains(LogicalKeyboardKey.arrowDown)) {
+      y += 1;
+    }
+
+    Vector2 move = Vector2(x, y);
+    if (move.length2 > 0) {
+      move.normalize();
+    } else if (joystickInput.length2 > 0.01) {
+      move = joystickInput.length > 1
+          ? joystickInput.normalized()
+          : joystickInput.clone();
+    }
+
+    if (move.length2 > 0) {
+      isMoving = true;
+      if (swordAnimation <= 0) {
+        if (move.x > 0.05) facingRight = true;
+        if (move.x < -0.05) facingRight = false;
+      }
+      position += move * speed * dt;
+      position.x = position.x.clamp(32, ArcaneGame.arenaSize.width - 32);
+      position.y = position.y.clamp(32, ArcaneGame.arenaSize.height - 32);
+    } else {
+      isMoving = false;
+    }
+  }
+
+  /// Triggers automatic sword swing when an enemy is within reach + 32 px lead.
+  void updateSword(double dt) {
+    if (swordTimer > 0 || swordAnimation > 0) return;
+
+    EnemyComponent? target;
+    var nearest = double.infinity;
+    final triggerDistance = game.swordReach + 32;
+    for (final enemy in game.enemies) {
+      if (!enemy.active) continue;
+      final distance = enemy.position.distanceTo(position);
+      if (distance <= triggerDistance && distance < nearest) {
+        nearest = distance;
+        target = enemy;
+      }
+    }
+    if (target == null) return;
+
+    swordDirection = angleBetween(position, target.position);
+    facingRight = cos(swordDirection) >= 0;
+    swordTimer = game.swordCooldown;
+    swordAnimation = 0.3;
+    _swordDamageApplied = false;
+    _swordHits.clear();
+  }
+
+  void _damageSwordArc() {
+    var hitAny = false;
+    for (final enemy in game.enemies) {
+      if (!enemy.active || _swordHits.contains(enemy)) continue;
+      final offset = enemy.position - position;
+      if (isCircleInSector(
+        circleOffset: offset,
+        circleRadius: enemy.hitRadius,
+        sectorRadius: game.swordReach,
+        sectorAngle: swordDirection,
+      )) {
+        _swordHits.add(enemy);
+        final knockDir = offset.length2 > 0
+            ? offset.normalized()
+            : Vector2(1, 0);
+        enemy.takeHit(game.swordDamage, knockDir, 16);
+        hitAny = true;
+      }
+    }
+    if (hitAny) {
+      game.triggerShake(intensity: 4.5, duration: 0.1);
+      game.playSfx(GameSfx.hit);
+    }
+  }
+
+  @override
+  void render(Canvas canvas) {
+    // 1. Barrier dome underneath/around player
+    _renderBarrier(canvas);
+
+    // 2. Determine sprite frame (0 idle, 1-2 walk, 3 windup, 4 slash, 5 recovery)
+    int frame = 0;
+    if (swordAnimation > 0) {
+      if (swordAnimation > 0.2) {
+        frame = 3; // windup
+      } else if (swordAnimation > 0.1) {
+        frame = 4; // active slash
+      } else {
+        frame = 5; // recovery
+      }
+    } else if (isMoving) {
+      frame = ((walkAnimTime * 8).floor() % 2) + 1;
+    }
+
+    // 3. Draw player sprite (or crisp fallback if not loaded in unit tests)
+    final frames = game.playerFrames;
+    final paint = hurtFlashTimer > 0 ? _whiteFlashPaint : _pixelPaint;
+    if (frames.isNotEmpty) {
+      canvas.save();
+      if (!facingRight) {
+        canvas.scale(-1, 1);
+      }
+      frames[frame % frames.length].render(
+        canvas,
+        position: Vector2(-32, -32),
+        size: Vector2.all(64),
+        overridePaint: paint,
+      );
+      canvas.restore();
+    } else if (game.playerSprite != null) {
+      canvas.save();
+      if (!facingRight) canvas.scale(-1, 1);
+      game.playerSprite!.render(
+        canvas,
+        position: Vector2(-32, -32),
+        size: Vector2.all(64),
+        overridePaint: paint,
+      );
+      canvas.restore();
+    } else {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset.zero, width: 44, height: 48),
+          const Radius.circular(10),
+        ),
+        Paint()..color = const Color(0xFFBFA7FF),
+      );
+    }
+
+    // 4. Cast glow on hand
+    if (magicGlowTimer > 0) {
+      final hx = facingRight ? 20.0 : -20.0;
+      canvas.drawCircle(
+        Offset(hx, 2),
+        10,
+        Paint()..color = const Color(0x885CE1FF),
+      );
+      canvas.drawCircle(
+        Offset(hx, 2),
+        5,
+        Paint()..color = const Color(0xEEFFFFFF),
+      );
+    }
+    if (infernoGlowTimer > 0) {
+      final hx = facingRight ? 20.0 : -20.0;
+      canvas.drawCircle(
+        Offset(hx, -2),
+        13,
+        Paint()..color = const Color(0x99FF6B35),
+      );
+      canvas.drawCircle(
+        Offset(hx, -2),
+        6,
+        Paint()..color = const Color(0xEEFFEE88),
+      );
+    }
+
+    // 5. Crescent slash overlay sprite during active slash phase (0.20..0.10)
+    if (swordAnimation > 0.08 && swordAnimation <= 0.22) {
+      final slashFrames = game.slashFrames;
+      if (slashFrames.isNotEmpty) {
+        final slashFrame = swordAnimation > 0.14 ? 0 : 1;
+        final slashSize = game.swordReach * 1.45;
+        canvas.save();
+        canvas.rotate(swordDirection);
+        slashFrames[slashFrame % slashFrames.length].render(
+          canvas,
+          position: Vector2(-slashSize * 0.25, -slashSize * 0.5),
+          size: Vector2.all(slashSize),
+          overridePaint: _pixelPaint,
+        );
+        canvas.restore();
+      } else {
+        canvas.drawArc(
+          Rect.fromCircle(center: Offset.zero, radius: game.swordReach),
+          swordDirection - pi / 3,
+          2 * pi / 3,
+          false,
+          Paint()
+            ..color = const Color(0xCCFFF4B8)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 10,
+        );
+      }
+    }
+  }
+
+  void _renderBarrier(Canvas canvas) {
+    if (!game.hasBarrier) return;
+
+    // Shatter animation (0.3s, 4 frames)
+    if (game.barrierShatterTimer > 0) {
+      final t = 1.0 - (game.barrierShatterTimer / 0.3).clamp(0.0, 1.0);
+      final frame = min(3, (t * 4).floor());
+      final r = 160.0 + frame * 14.0;
+      final alpha = (1.0 - t).clamp(0.0, 1.0);
+      final shardPaint = Paint()
+        ..color = Color.fromRGBO(140, 225, 255, alpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5;
+      for (var i = 0; i < 8; i++) {
+        final a = i * (pi / 4) + frame * 0.12;
+        canvas.drawArc(
+          Rect.fromCircle(center: Offset.zero, radius: r),
+          a,
+          0.35,
+          false,
+          shardPaint,
+        );
+      }
+      return;
+    }
+
+    // Respawn expanding ring (0.3s)
+    if (game.barrierRespawnAnimTimer > 0) {
+      final t = 1.0 - (game.barrierRespawnAnimTimer / 0.3).clamp(0.0, 1.0);
+      final r = 48.0 + t * (160.0 - 48.0);
+      canvas.drawCircle(
+        Offset.zero,
+        r,
+        Paint()
+          ..color = Color.fromRGBO(108, 212, 255, 0.9 - t * 0.3)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 8,
+      );
+      return;
+    }
+
+    if (game.barrierBroken) return;
+
+    final ratio = (game.barrierHealth / game.barrierMaxHealth).clamp(0.0, 1.0);
+    // Flicker when below 25% health
+    if (ratio < 0.25 && ((game.animClock * 16).floor().isOdd)) {
+      return;
+    }
+
+    final shimmerFrame = (game.animClock * 8).floor() % 4;
+    final flash = game.barrierHitFlash > 0;
+
+    canvas.drawCircle(
+      Offset.zero,
+      160,
+      Paint()
+        ..color = flash
+            ? const Color(0x44FFFFFF)
+            : ratio < 0.25
+            ? const Color(0x22E94F37)
+            : const Color(0x1C5CE1FF),
+    );
+    canvas.drawCircle(
+      Offset.zero,
+      160,
+      Paint()
+        ..color = flash
+            ? const Color(0xEEFFFFFF)
+            : ratio < 0.25
+            ? const Color(0xBBE94F37)
+            : const Color(0x996CD4FF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = flash ? 7 : 5,
+    );
+
+    // 4-frame rotating shimmer highlights along the dome rim
+    final shimmerPaint = Paint()
+      ..color = flash ? const Color(0xFFFFFFFF) : const Color(0xCCCEF4FF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    for (var i = 0; i < 4; i++) {
+      final start = shimmerFrame * (pi / 8) + i * (pi / 2);
+      canvas.drawArc(
+        Rect.fromCircle(center: Offset.zero, radius: 154),
+        start,
+        0.35,
+        false,
+        shimmerPaint,
+      );
+    }
+  }
+}
+
+/// Pooled enemy component — activated and recycled without allocation during rounds.
+class EnemyComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  EnemyComponent()
+    : super(position: Vector2.zero(), anchor: Anchor.center, priority: 8);
+
+  bool active = false;
+  EnemyType type = EnemyType.swarmer;
+  double maxHealth = 15;
+  double health = 15;
+  double damage = 5;
+  double moveSpeed = 240;
+  int xpValue = 1;
+  double hitRadius = 22;
+  double touchTimer = 0;
+  double casterTimer = 0;
+  double flashTimer = 0;
+  double animTime = 0;
+  bool facingRight = true;
+
+  double get touchDamage => damage;
+
+  /// Reinitializes this pooled enemy for a new spawn.
+  void activate({
+    required EnemyType type,
+    required Vector2 spawnPosition,
+    required int round,
+  }) {
+    this.type = type;
+    position.setFrom(spawnPosition);
+    active = true;
+    touchTimer = 0;
+    casterTimer = 0;
+    flashTimer = 0;
+    animTime = 0;
+    facingRight = true;
+
+    switch (type) {
+      case EnemyType.swarmer:
+        maxHealth = 15;
+        damage = 5;
+        moveSpeed = 240;
+        xpValue = 1;
+        hitRadius = 22;
+        size.setValues(64, 64);
+      case EnemyType.bruiser:
+        maxHealth = 80;
+        damage = 15;
+        moveSpeed = 140;
+        xpValue = 5;
+        hitRadius = 36;
+        size.setValues(80, 80);
+      case EnemyType.caster:
+        maxHealth = 30;
+        damage = 10;
+        moveSpeed = 160;
+        xpValue = 3;
+        hitRadius = 24;
+        size.setValues(64, 64);
+    }
+
+    final roundHp = roundHealthMultiplier(round);
+    final roundDmg = roundDamageMultiplier(round);
+    final distFromCenter = position.distanceTo(
+      Vector2(ArcaneGame.arenaCenter.dx, ArcaneGame.arenaCenter.dy),
+    );
+    final distScale = distanceScaleMultiplier(distFromCenter);
+    maxHealth *= roundHp * distScale;
+    damage *= roundDmg * distScale;
+    health = maxHealth;
+  }
+
+  void deactivate() {
+    active = false;
+  }
+
+  @override
+  void update(double dt) {
+    if (!active) return;
+    super.update(dt);
+    touchTimer = max(0, touchTimer - dt);
+    casterTimer += dt;
+    flashTimer = max(0, flashTimer - dt);
+    animTime += dt;
+
+    final playerPosition = game.player.position;
+    final offset = playerPosition - position;
+    final distance = offset.length;
+    if (offset.x.abs() > 2) {
+      facingRight = offset.x >= 0;
+    }
+
+    if (type == EnemyType.caster) {
+      if (distance > 520 && distance > 0) {
+        position += (offset / distance) * moveSpeed * dt;
+      } else if (distance < 440 && distance > 0) {
+        position -= (offset / distance) * moveSpeed * dt;
+      }
+      if (casterTimer >= 2.5) {
+        casterTimer = 0;
+        final enemyBoltCount = game.projectiles
+            .where((p) => !p.isRemoved && p.type == ProjectileType.enemy)
+            .length;
+        if (enemyBoltCount < 60 && distance > 0) {
+          final direction = offset / distance;
+          final bolt = ProjectileComponent.enemy(
+            start: position.clone(),
+            direction: direction,
+            damage: damage,
+          );
+          game.projectiles.add(bolt);
+          game.world.add(bolt);
+        }
+      }
+    } else if (distance > 0) {
+      position += (offset / distance) * moveSpeed * dt;
+    }
+
+    position.x = position.x.clamp(24, ArcaneGame.arenaSize.width - 24);
+    position.y = position.y.clamp(24, ArcaneGame.arenaSize.height - 24);
+  }
+
+  /// Deals touch damage to the active barrier on a 0.8 s per-enemy cooldown.
+  void tryTouchBarrier() {
+    if (!active || touchTimer > 0) return;
+    touchTimer = 0.8;
+    game.damageBarrier(touchDamage);
+  }
+
+  /// Deals touch damage to the player on a 0.8 s per-enemy cooldown.
+  void tryTouchPlayer() {
+    if (!active || touchTimer > 0) return;
+    if (position.distanceTo(game.player.position) <= hitRadius + 24) {
+      touchTimer = 0.8;
+      final dealt = max(1.0, damage * (1 - game.damageReduction));
+      game.playerHealth = max(0, game.playerHealth - dealt);
+      game.player.hurtFlashTimer = 0.12;
+      game.playSfx(GameSfx.playerHurt);
+      if (game.playerHealth <= 0) {
+        game.endRun();
+      }
+    }
+  }
+
+  /// Applies damage, knockback, white hit flash, floating text, and XP drop on death.
+  void takeHit(double amount, Vector2 knockbackDirection, double knockback) {
+    if (!active) return;
+    health -= amount;
+    if (knockbackDirection.length2 > 0) {
+      position += knockbackDirection * knockback;
+      position.x = position.x.clamp(24, ArcaneGame.arenaSize.width - 24);
+      position.y = position.y.clamp(24, ArcaneGame.arenaSize.height - 24);
+    }
+    flashTimer = 0.1;
+    game.addFloatingText(
+      position,
+      amount.round().toString(),
+      const Color(0xFFFFFFFF),
+    );
+    if (health <= 0) {
+      game.kills++;
+      game.spawnXpGem(position.clone(), xpValue);
+      deactivate();
+    }
+  }
+
+  @override
+  void render(Canvas canvas) {
+    if (!active) return;
+    final frames = game.enemyFrames[type] ?? const [];
+    final paint = flashTimer > 0 ? _whiteFlashPaint : _pixelPaint;
+    final drawSize = type == EnemyType.bruiser ? 80.0 : 64.0;
+    final half = drawSize * 0.5;
+
+    if (frames.isNotEmpty) {
+      final idx = (animTime * 5).floor() % frames.length;
+      canvas.save();
+      if (!facingRight) canvas.scale(-1, 1);
+      frames[idx].render(
+        canvas,
+        position: Vector2(-half, -half),
+        size: Vector2.all(drawSize),
+        overridePaint: paint,
+      );
+      canvas.restore();
+    } else {
+      final sprite = game.enemySprites[type];
+      if (sprite != null) {
+        canvas.save();
+        if (!facingRight) canvas.scale(-1, 1);
+        sprite.render(
+          canvas,
+          position: Vector2(-half, -half),
+          size: Vector2.all(drawSize),
+          overridePaint: paint,
+        );
+        canvas.restore();
+      } else {
+        final fallback = switch (type) {
+          EnemyType.swarmer => const Color(0xFF7DCC74),
+          EnemyType.bruiser => const Color(0xFFB85C38),
+          EnemyType.caster => const Color(0xFF9B7BFF),
+        };
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset.zero,
+              width: drawSize * 0.75,
+              height: drawSize * 0.75,
+            ),
+            const Radius.circular(10),
+          ),
+          Paint()..color = flashTimer > 0 ? const Color(0xFFFFFFFF) : fallback,
+        );
+      }
+    }
+
+    // Crisp health bar above damaged enemies
+    if (health < maxHealth && maxHealth > 0) {
+      final barWidth = type == EnemyType.bruiser ? 60.0 : 44.0;
+      final topY = -half - 8;
+      canvas.drawRect(
+        Rect.fromLTWH(-barWidth / 2, topY, barWidth, 5),
+        Paint()..color = const Color(0xCC14101E),
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(
+          -barWidth / 2,
+          topY,
+          barWidth * (health / maxHealth).clamp(0.0, 1.0),
+          5,
+        ),
+        Paint()..color = const Color(0xFFE94F37),
+      );
+    }
+  }
+}
+
+enum ProjectileType { magic, inferno, enemy }
+
+/// Projectile for Basic Magic bolts, Inferno fireballs, and Enemy caster bolts.
+class ProjectileComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  ProjectileComponent.magic({required Vector2 start, required this.direction})
+    : type = ProjectileType.magic,
+      damage = 8,
+      speed = 480,
+      distanceRemaining = 480,
+      target = null,
+      super(
+        position: start,
+        size: Vector2.all(32),
+        anchor: Anchor.center,
+        priority: 12,
+      );
+
+  ProjectileComponent.inferno({
+    required Vector2 start,
+    required this.direction,
+    required Vector2 target,
+  }) : type = ProjectileType.inferno,
+       damage = 18,
+       speed = 360,
+       distanceRemaining = start.distanceTo(target),
+       target = target,
+       super(
+         position: start,
+         size: Vector2.all(40),
+         anchor: Anchor.center,
+         priority: 12,
+       );
+
+  ProjectileComponent.enemy({
+    required Vector2 start,
+    required this.direction,
+    required this.damage,
+  }) : type = ProjectileType.enemy,
+       speed = 360,
+       distanceRemaining = 640,
+       target = null,
+       super(
+         position: start,
+         size: Vector2.all(28),
+         anchor: Anchor.center,
+         priority: 11,
+       );
+
+  final ProjectileType type;
+  final Vector2 direction;
+  final double damage;
+  final double speed;
+  double distanceRemaining;
+  Vector2? target;
+  bool exploded = false;
+  double animTime = 0;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    animTime += dt;
+
+    if (type == ProjectileType.inferno && target != null) {
+      final toTarget = target! - position;
+      final desired = toTarget.length2 > 0 ? toTarget.normalized() : direction;
+      position += desired * speed * dt;
+      distanceRemaining -= speed * dt;
+
+      // Explode on arrival OR first enemy contact
+      var contact = false;
+      for (final enemy in game.enemies) {
+        if (enemy.active &&
+            position.distanceTo(enemy.position) <= 16 + enemy.hitRadius) {
+          contact = true;
+          break;
+        }
+      }
+      if (contact ||
+          position.distanceTo(target!) < 18 ||
+          distanceRemaining <= 0) {
+        _explodeInferno();
+        return;
+      }
+    } else {
+      position += direction * speed * dt;
+      distanceRemaining -= speed * dt;
+      if (distanceRemaining <= 0) {
+        removeFromParent();
+        game.projectiles.remove(this);
+        return;
+      }
+    }
+
+    if (type == ProjectileType.enemy) {
+      if (game.hasBarrier &&
+          !game.barrierBroken &&
+          position.distanceTo(game.player.position) <= 160) {
+        game.damageBarrier(damage);
+        removeFromParent();
+        game.projectiles.remove(this);
+        return;
+      }
+      if (position.distanceTo(game.player.position) <= 28) {
+        final dealt = max(1.0, damage * (1 - game.damageReduction));
+        game.playerHealth = max(0, game.playerHealth - dealt);
+        game.player.hurtFlashTimer = 0.12;
+        game.playSfx(GameSfx.playerHurt);
+        removeFromParent();
+        game.projectiles.remove(this);
+        if (game.playerHealth <= 0) game.endRun();
+      }
+    } else if (type == ProjectileType.magic) {
+      for (final enemy in game.enemies) {
+        if (enemy.active &&
+            position.distanceTo(enemy.position) <= 12 + enemy.hitRadius) {
+          final knockDir = (enemy.position - position).length2 > 0
+              ? (enemy.position - position).normalized()
+              : direction;
+          enemy.takeHit(game.magicDamage, knockDir, 8);
+          game.playSfx(GameSfx.magicHit);
+          game.world.add(ImpactBurstComponent(position: position.clone()));
+          removeFromParent();
+          game.projectiles.remove(this);
+          return;
+        }
+      }
+    }
+  }
+
+  void _explodeInferno() {
+    if (exploded) return;
+    exploded = true;
+    game.world.add(InfernoExplosionComponent(position: position.clone()));
+    game.world.add(ScorchMarkComponent(position: position.clone()));
+    removeFromParent();
+    game.projectiles.remove(this);
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final flightAngle = atan2(direction.y, direction.x);
+    if (type == ProjectileType.inferno) {
+      // Short fiery trail
+      for (var i = 1; i <= 3; i++) {
+        canvas.drawCircle(
+          Offset(-direction.x * i * 10, -direction.y * i * 10),
+          (10 - i * 2).toDouble(),
+          Paint()..color = Color.fromRGBO(255, 130, 30, 0.35 - i * 0.08),
+        );
+      }
+      final frames = game.infernoBoltFrames;
+      if (frames.isNotEmpty) {
+        final idx = (animTime * 16).floor() % frames.length;
+        canvas.save();
+        canvas.rotate(flightAngle);
+        frames[idx].render(
+          canvas,
+          position: Vector2(-20, -20),
+          size: Vector2.all(40),
+          overridePaint: _pixelPaint,
+        );
+        canvas.restore();
+        return;
+      }
+      canvas.drawCircle(
+        Offset.zero,
+        16,
+        Paint()..color = const Color(0xFFE85D04),
+      );
+    } else if (type == ProjectileType.enemy) {
+      final frames = game.enemyBoltFrames;
+      if (frames.isNotEmpty) {
+        final idx = (animTime * 10).floor() % frames.length;
+        frames[idx].render(
+          canvas,
+          position: Vector2(-14, -14),
+          size: Vector2.all(28),
+          overridePaint: _pixelPaint,
+        );
+        return;
+      }
+      canvas.drawCircle(
+        Offset.zero,
+        10,
+        Paint()..color = const Color(0xFFD7A8FF),
+      );
+    } else {
+      // Short arcane trail
+      for (var i = 1; i <= 3; i++) {
+        canvas.drawCircle(
+          Offset(-direction.x * i * 8, -direction.y * i * 8),
+          (7 - i * 1.5),
+          Paint()..color = Color.fromRGBO(92, 225, 255, 0.4 - i * 0.1),
+        );
+      }
+      final frames = game.magicBoltFrames;
+      if (frames.isNotEmpty) {
+        final idx = (animTime * 16).floor() % frames.length;
+        canvas.save();
+        canvas.rotate(flightAngle);
+        frames[idx].render(
+          canvas,
+          position: Vector2(-16, -16),
+          size: Vector2.all(32),
+          overridePaint: _pixelPaint,
+        );
+        canvas.restore();
+        return;
+      }
+      canvas.drawCircle(
+        Offset.zero,
+        12,
+        Paint()..color = const Color(0xFF8EC5FF),
+      );
+    }
+  }
+}
+
+/// 3-frame impact burst where a Basic Magic bolt hits.
+class ImpactBurstComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  ImpactBurstComponent({required Vector2 position})
+    : super(position: position, anchor: Anchor.center, priority: 14);
+
+  double elapsed = 0;
+  static const double duration = 0.15;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    elapsed += dt;
+    if (elapsed >= duration) removeFromParent();
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final frames = game.magicImpactFrames;
+    if (frames.isNotEmpty) {
+      final idx = min(frames.length - 1, ((elapsed / duration) * 3).floor());
+      frames[idx].render(
+        canvas,
+        position: Vector2(-24, -24),
+        size: Vector2.all(48),
+        overridePaint: _pixelPaint,
+      );
+    }
+  }
+}
+
+/// 6-frame Inferno Burst explosion over 0.3 s; applies damage on frame 2.
+class InfernoExplosionComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  InfernoExplosionComponent({required Vector2 position})
+    : super(position: position, anchor: Anchor.center, priority: 15);
+
+  double elapsed = 0;
+  static const double duration = 0.3;
+  bool _damageApplied = false;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    elapsed += dt;
+    // Frame 2 begins at duration * (1/6) = 0.05 s
+    if (!_damageApplied && elapsed >= 0.05) {
+      _damageApplied = true;
+      game.playSfx(GameSfx.infernoExplode);
+      game.triggerShake(intensity: 10.0, duration: 0.22);
+      for (final enemy in game.enemies) {
+        if (!enemy.active) continue;
+        if (enemy.position.distanceTo(position) <= 120 + enemy.hitRadius) {
+          final delta = enemy.position - position;
+          final knockback = delta.length2 > 0
+              ? delta.normalized()
+              : Vector2(1, 0);
+          enemy.takeHit(game.infernoDamage, knockback, 24);
+        }
+      }
+    }
+    if (elapsed >= duration) removeFromParent();
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final frames = game.infernoExplosionFrames;
+    if (frames.isNotEmpty) {
+      final idx = min(frames.length - 1, ((elapsed / duration) * 6).floor());
+      frames[idx].render(
+        canvas,
+        position: Vector2(-120, -120),
+        size: Vector2.all(240),
+        overridePaint: _pixelPaint,
+      );
+    } else {
+      final alpha = (1.0 - elapsed / duration).clamp(0.0, 1.0);
+      canvas.drawCircle(
+        Offset.zero,
+        120,
+        Paint()..color = Color.fromRGBO(255, 110, 20, alpha * 0.65),
+      );
+    }
+  }
+}
+
+/// Charred ground decal left by Inferno Burst, fading over 1.0 s.
+class ScorchMarkComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  ScorchMarkComponent({required Vector2 position})
+    : super(position: position, anchor: Anchor.center, priority: -5);
+
+  double life = 1.0;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    life -= dt;
+    if (life <= 0) removeFromParent();
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final alpha = life.clamp(0.0, 1.0);
+    final sprite = game.scorchSprite;
+    if (sprite != null) {
+      sprite.render(
+        canvas,
+        position: Vector2(-120, -120),
+        size: Vector2.all(240),
+        overridePaint: Paint()
+          ..filterQuality = FilterQuality.none
+          ..isAntiAlias = false
+          ..color = Color.fromRGBO(255, 255, 255, alpha),
+      );
+    } else {
+      canvas.drawCircle(
+        Offset.zero,
+        96,
+        Paint()..color = Color.fromRGBO(22, 16, 18, alpha * 0.6),
+      );
+    }
+  }
+}
+
+/// Collectible XP gem dropped by defeated monsters.
+class XpGemComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  XpGemComponent({required Vector2 position, required this.value})
+    : super(
+        position: position,
+        size: Vector2.all(32),
+        anchor: Anchor.center,
+        priority: 5,
+      );
+
+  final int value;
+
+  @override
+  void render(Canvas canvas) {
+    final bob = sin(game.animClock * 5 + position.x * 0.05) * 3;
+    if (game.xpSprite != null) {
+      game.xpSprite!.render(
+        canvas,
+        position: Vector2(-16, -16 + bob),
+        size: Vector2.all(32),
+        overridePaint: _pixelPaint,
+      );
+      return;
+    }
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(0, bob), width: 18, height: 18),
+        const Radius.circular(4),
+      ),
+      Paint()..color = const Color(0xFF65D6FF),
+    );
+  }
+}
+
+/// Discoverable shrine placed in the arena that grants a permanent power for the run.
+class DiscoveryComponent extends PositionComponent
+    with HasGameReference<ArcaneGame> {
+  DiscoveryComponent({
+    required Vector2 position,
+    required this.name,
+    required this.type,
+    required this.index,
+  }) : super(
+         position: position,
+         size: Vector2.all(96),
+         anchor: Anchor.center,
+         priority: 6,
+       );
+
+  final String name;
+  final DiscoveryType type;
+  final int index;
+
+  @override
+  void render(Canvas canvas) {
+    final pulse = 0.5 + 0.5 * sin(game.animClock * 3.5 + index);
+    final auraColor = switch (type) {
+      DiscoveryType.basicMagic => Color.fromRGBO(
+        92,
+        225,
+        255,
+        0.28 + pulse * 0.2,
+      ),
+      DiscoveryType.strongerSword => Color.fromRGBO(
+        244,
+        211,
+        94,
+        0.28 + pulse * 0.2,
+      ),
+      DiscoveryType.barrier => Color.fromRGBO(
+        108,
+        212,
+        255,
+        0.28 + pulse * 0.2,
+      ),
+      DiscoveryType.infernoBurst => Color.fromRGBO(
+        255,
+        107,
+        53,
+        0.28 + pulse * 0.2,
+      ),
+    };
+
+    canvas.drawCircle(
+      Offset.zero,
+      54 + pulse * 6,
+      Paint()
+        ..color = auraColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 6,
+    );
+
+    final shrineFrames = game.shrineFrames;
+    if (shrineFrames.isNotEmpty) {
+      shrineFrames[index % shrineFrames.length].render(
+        canvas,
+        position: Vector2(-48, -48),
+        size: Vector2.all(96),
+        overridePaint: _pixelPaint,
+      );
+    } else {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(-28, -28, 56, 56),
+          const Radius.circular(12),
+        ),
+        Paint()..color = const Color(0xFFF4D35E),
+      );
+    }
+
+    final paragraph =
+        ParagraphBuilder(
+            ParagraphStyle(
+              textAlign: TextAlign.center,
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+            ),
+          )
+          ..pushStyle(
+            TextStyle(
+              color: const Color(0xFFF4F1FF),
+              shadows: const [Shadow(blurRadius: 4, color: Color(0xFF000000))],
+            ),
+          )
+          ..addText(name.toUpperCase());
+    final built = paragraph.build()
+      ..layout(const ParagraphConstraints(width: 180));
+    canvas.drawParagraph(built, const Offset(-90, 52));
+  }
+}
