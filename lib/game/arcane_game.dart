@@ -73,6 +73,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   List<Sprite> slashFrames = [];
   final Map<String, Sprite> enemySprites = {};
   final Map<String, List<Sprite>> enemyFrames = {};
+  final Map<String, List<Sprite>> bossFrames = {};
   List<Sprite> magicBoltFrames = [];
   List<Sprite> magicImpactFrames = [];
   List<Sprite> infernoBoltFrames = [];
@@ -464,6 +465,17 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
             definition.frameCount,
           ).then((frames) => enemyFrames[definition.id] = frames),
         );
+    }
+    for (final definition in bossDefinitions) {
+      final frameSize = definition.spriteTier.sourcePixels.toDouble();
+      loads.add(
+        _loadSheetFrames(
+          definition.spriteSheet,
+          frameSize,
+          frameSize,
+          definition.frameCount,
+        ).then((frames) => bossFrames[definition.id] = frames),
+      );
     }
     await Future.wait(loads);
   }

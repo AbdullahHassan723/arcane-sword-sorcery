@@ -592,10 +592,13 @@ class EnemyComponent extends PositionComponent
       hitRadius *= boss.hitRadiusMultiplier;
     }
     health = maxHealth;
+    final frameSize =
+        bossDefinition?.spriteTier.sourcePixels.toDouble() ??
+        definition.frameWidth.toDouble();
     final sizeMultiplier = bossDefinition?.spriteScale ?? 1;
     size.setValues(
-      definition.frameWidth * GameConfig.spriteScale * sizeMultiplier,
-      definition.frameHeight * GameConfig.spriteScale * sizeMultiplier,
+      frameSize * GameConfig.spriteScale * sizeMultiplier,
+      frameSize * GameConfig.spriteScale * sizeMultiplier,
     );
   }
 
@@ -716,13 +719,19 @@ class EnemyComponent extends PositionComponent
   void render(Canvas canvas) {
     if (!active) return;
     final definition = enemyDefinitionsById[id]!;
-    final frames = game.enemyFrames[id] ?? const [];
+    final boss = bossDefinition;
+    final frames = boss == null
+        ? game.enemyFrames[id] ?? const []
+        : game.bossFrames[boss.id] ?? const [];
     final paint = flashTimer > 0 ? _whiteFlashPaint : _pixelPaint;
-    final sizeMultiplier = bossDefinition?.spriteScale ?? 1;
+    final frameSize =
+        boss?.spriteTier.sourcePixels.toDouble() ??
+        definition.frameWidth.toDouble();
+    final sizeMultiplier = boss?.spriteScale ?? 1;
     final drawWidth =
-        definition.frameWidth * GameConfig.spriteScale * sizeMultiplier;
+        frameSize * GameConfig.spriteScale * sizeMultiplier;
     final drawHeight =
-        definition.frameHeight * GameConfig.spriteScale * sizeMultiplier;
+        frameSize * GameConfig.spriteScale * sizeMultiplier;
     final halfWidth = drawWidth * 0.5;
     final halfHeight = drawHeight * 0.5;
 

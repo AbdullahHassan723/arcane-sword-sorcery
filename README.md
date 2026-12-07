@@ -38,7 +38,8 @@ Current content data and typed schemas live in
 [`lib/game/data/definitions.dart`](lib/game/data/definitions.dart). The V1
 catalogs are populated; relic, class, arena, and achievement catalogs remain
 empty until their feature phases. Definition validation and the documented
-4× sprite-size tiers are covered by the test suite.
+4× sprite-size tiers are covered by the test suite. Each boss has a unique
+two-frame sprite sheet rendered at its large, huge, or giant data-defined tier.
 
 ```sh
 flutter pub get

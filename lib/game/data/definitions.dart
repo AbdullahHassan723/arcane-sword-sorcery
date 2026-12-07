@@ -98,9 +98,11 @@ class BossDef {
     required this.id,
     required this.name,
     required this.enemyId,
+    required this.spriteSheet,
+    this.frameCount = 2,
     this.healthMultiplier = 10,
     this.damageMultiplier = 2,
-    this.spriteScale = 2,
+    this.spriteScale = 1,
     this.hitRadiusMultiplier = 2,
     this.spriteTier = SpriteSizeTier.large,
   });
@@ -108,6 +110,8 @@ class BossDef {
   final String id;
   final String name;
   final String enemyId;
+  final String spriteSheet;
+  final int frameCount;
   final double healthMultiplier;
   final double damageMultiplier;
   final double spriteScale;
@@ -120,18 +124,21 @@ const bossDefinitions = <BossDef>[
     id: 'iron_warden',
     name: 'Iron Warden',
     enemyId: 'bruiser',
+    spriteSheet: 'boss_iron_warden.png',
     spriteTier: SpriteSizeTier.large,
   ),
   BossDef(
     id: 'void_caster',
     name: 'Void Caster',
     enemyId: 'caster',
+    spriteSheet: 'boss_void_caster.png',
     spriteTier: SpriteSizeTier.huge,
   ),
   BossDef(
     id: 'arcane_sovereign',
     name: 'Arcane Sovereign',
     enemyId: 'bruiser',
+    spriteSheet: 'boss_arcane_sovereign.png',
     spriteTier: SpriteSizeTier.giant,
   ),
 ];
@@ -593,6 +600,9 @@ abstract final class AssetReferences {
   static const sprites = <String>[
     'bruiser.png',
     'bruiser_sheet.png',
+    'boss_arcane_sovereign.png',
+    'boss_iron_warden.png',
+    'boss_void_caster.png',
     'caster.png',
     'caster_sheet.png',
     'enemy_bolt.png',
@@ -655,11 +665,18 @@ List<String> validateGameDefinitions({
 
   for (final boss in bosses) {
     if (boss.name.trim().isEmpty ||
+        boss.spriteSheet.trim().isEmpty ||
+        boss.frameCount <= 0 ||
         !isFinitePositive(boss.healthMultiplier) ||
         !isFinitePositive(boss.damageMultiplier) ||
         !isFinitePositive(boss.spriteScale) ||
         !isFinitePositive(boss.hitRadiusMultiplier)) {
       errors.add('Boss "${boss.id}" has invalid name or multipliers.');
+    }
+    if (!existingSpriteAssets.contains(boss.spriteSheet)) {
+      errors.add(
+        'Boss "${boss.id}" references missing sprite "${boss.spriteSheet}".',
+      );
     }
     if (!enemiesById.containsKey(boss.enemyId)) {
       errors.add(

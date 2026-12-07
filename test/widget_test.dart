@@ -238,6 +238,43 @@ void main() {
   });
 
   test(
+    'bosses use unique sheets and render at their configured sprite tiers',
+    () {
+      expect(
+        bossDefinitions.map((boss) => boss.spriteSheet).toSet(),
+        hasLength(bossDefinitions.length),
+      );
+
+      const expectedSizes = [256.0, 384.0, 512.0];
+      for (var index = 0; index < bossDefinitions.length; index++) {
+        final boss = bossDefinitions[index];
+        expect(boss.frameCount, 2);
+        final pngHeader = ByteData.sublistView(
+          File('assets/images/${boss.spriteSheet}').readAsBytesSync(),
+        );
+        expect(
+          pngHeader.getUint32(16),
+          boss.spriteTier.sourcePixels * boss.frameCount,
+        );
+        expect(pngHeader.getUint32(20), boss.spriteTier.sourcePixels);
+
+        final component = EnemyComponent()
+          ..activate(
+            id: boss.enemyId,
+            bossDefinition: boss,
+            spawnPosition: Vector2(
+              ArcaneGame.arenaCenter.dx,
+              ArcaneGame.arenaCenter.dy,
+            ),
+            round: (index + 1) * GameConfig.bossRoundInterval,
+          );
+        expect(component.size.x, expectedSizes[index]);
+        expect(component.size.y, expectedSizes[index]);
+      }
+    },
+  );
+
+  test(
     'foundation schemas accept valid relic, class, arena, and achievement data',
     () {
       const relic = RelicDef(
