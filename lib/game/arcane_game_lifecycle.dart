@@ -43,6 +43,9 @@ extension ArcaneGameLifecycle on ArcaneGame {
     round = 1;
     roundTimeRemaining = GameConfig.roundDurationSeconds;
     endlessMode = endless;
+    practiceRun = false;
+    qaInvulnerable = false;
+    qaFastForward = false;
     goldEarned = 0;
     bossesDefeated = 0;
     relicsHeld.clear();
@@ -106,6 +109,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
     _hideOverlay(GameOverlays.pause);
     _hideOverlay(GameOverlays.upgrade);
     _hideOverlay(GameOverlays.settings);
+    _hideOverlay(GameOverlays.qaTools);
     _upgradeModalOpen = false;
     _showOverlay(GameOverlays.hud);
     _showOverlay(GameOverlays.roundBanner);
@@ -148,6 +152,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
 
   void returnToMenu() {
     running = false;
+    qaFastForward = false;
     _upgradeModalOpen = false;
     pauseEngine();
     _hideOverlay(GameOverlays.hud);
@@ -156,6 +161,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
     _hideOverlay(GameOverlays.upgrade);
     _hideOverlay(GameOverlays.roundBanner);
     _hideOverlay(GameOverlays.settings);
+    _hideOverlay(GameOverlays.qaTools);
     _showOverlay(GameOverlays.menu);
     _emitState();
   }
@@ -167,6 +173,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
       resumeEngine();
       _hideOverlay(GameOverlays.pause);
       _hideOverlay(GameOverlays.settings);
+      _hideOverlay(GameOverlays.qaTools);
     } else {
       pauseEngine();
       _showOverlay(GameOverlays.pause);
@@ -200,15 +207,17 @@ extension ArcaneGameLifecycle on ArcaneGame {
   void _finishRun({required bool didWin}) {
     if (!running) return;
     running = false;
+    qaFastForward = false;
     won = didWin;
     _upgradeModalOpen = false;
     persistenceError = null;
-    unawaited(_saveScore(_runSequence));
+    if (!practiceRun) unawaited(_saveScore(_runSequence));
     pauseEngine();
     _hideOverlay(GameOverlays.hud);
     _hideOverlay(GameOverlays.pause);
     _hideOverlay(GameOverlays.upgrade);
     _hideOverlay(GameOverlays.roundBanner);
+    _hideOverlay(GameOverlays.qaTools);
     _showOverlay(GameOverlays.gameOver);
     _emitState();
   }

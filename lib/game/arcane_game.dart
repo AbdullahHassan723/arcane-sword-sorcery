@@ -25,6 +25,7 @@ import 'windows_audio_stub.dart'
 part 'arcane_game_effects.dart';
 part 'arcane_game_lifecycle.dart';
 part 'arcane_game_systems.dart';
+part 'arcane_game_qa.dart';
 
 /// Core Flame game driving Arcane Sword & Sorcery V1.
 class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
@@ -95,6 +96,9 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   bool running = false;
   bool won = false;
   bool endlessMode = false;
+  bool practiceRun = false;
+  bool qaInvulnerable = false;
+  bool qaFastForward = false;
   int goldEarned = 0;
   int bossesDefeated = 0;
   final List<String> relicsHeld = [];
@@ -310,6 +314,9 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       offeredUpgrades: List.unmodifiable(offeredUpgrades),
       upgradeLevels: Map.unmodifiable(upgradeLevels),
       debugVisible: overlays.isActive(GameOverlays.debug),
+      practiceRun: practiceRun,
+      qaInvulnerable: qaInvulnerable,
+      qaFastForward: qaFastForward,
       fps: _debugFrameTimeAverage > 0 ? 1 / _debugFrameTimeAverage : 0,
       activeEnemyCount: enemies.where((enemy) => enemy.active).length,
       activeProjectileCount: projectiles
@@ -529,10 +536,11 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
           ? dt
           : _debugFrameTimeAverage * 0.9 + dt * 0.1;
     }
+    final gameDt = qaFastForward ? dt * 3 : dt;
     if (running) _rebuildEnemyGrid();
     _updatingComponents = true;
     try {
-      super.update(dt);
+      super.update(gameDt);
     } finally {
       _updatingComponents = false;
     }
@@ -552,10 +560,10 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       return;
     }
 
-    animClock += dt;
+    animClock += gameDt;
 
     if (_roundBannerRemaining > 0) {
-      _roundBannerRemaining -= dt;
+      _roundBannerRemaining -= gameDt;
       if (_roundBannerRemaining <= 0) {
         _roundBannerRemaining = 0;
         _hideOverlay(GameOverlays.roundBanner);
@@ -563,7 +571,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     }
 
     if (_discoveryBannerTimer > 0) {
-      _discoveryBannerTimer -= dt;
+      _discoveryBannerTimer -= gameDt;
       if (_discoveryBannerTimer <= 0) {
         _discoveryBannerTimer = 0;
         _discoveryBannerText = null;
@@ -572,9 +580,9 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
     // Round progression & breather handling
     if (_breatherRemaining > 0) {
-      _breatherRemaining = max(0, _breatherRemaining - dt);
+      _breatherRemaining = max(0, _breatherRemaining - gameDt);
     } else {
-      _elapsedAccumulator += dt;
+      _elapsedAccumulator += gameDt;
       while (_elapsedAccumulator >= 1.0) {
         _elapsedAccumulator -= 1.0;
         elapsedSeconds++;
@@ -586,11 +594,11 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
         if (boss == null) {
           _trySpawnBoss();
         } else if (!boss.bossEnraged) {
-          _bossEnrageRemaining = max(0, _bossEnrageRemaining - dt);
+          _bossEnrageRemaining = max(0, _bossEnrageRemaining - gameDt);
           if (_bossEnrageRemaining == 0) boss.enrage();
         }
       } else {
-        _roundAccumulator += dt;
+        _roundAccumulator += gameDt;
         if (_roundAccumulator >= GameConfig.roundDurationSeconds) {
           _advanceRound();
         }
@@ -598,7 +606,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
       // Enemy spawner (pauses during breather and when alive cap is reached)
       if (_breatherRemaining <= 0) {
-        _spawnAccumulator += dt;
+        _spawnAccumulator += gameDt;
         final spawnRate =
             (GameConfig.baseSpawnRate +
                 (round - 1) * GameConfig.spawnRatePerRound) *
@@ -621,17 +629,17 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
               : _bossEnrageRemaining.ceil())
         : (GameConfig.roundDurationSeconds - _roundAccumulator).ceil();
 
-    playerHealth = min(playerMaxHealth, playerHealth + healthRegen * dt);
+    playerHealth = min(playerMaxHealth, playerHealth + healthRegen * gameDt);
 
     final movementKeys = HardwareKeyboard.instance.logicalKeysPressed;
-    player.updateMovement(movementKeys, joystickInput, moveSpeed, dt);
-    weaponSystem.update(weaponContext, dt);
-    _updateBarrier(dt);
+    player.updateMovement(movementKeys, joystickInput, moveSpeed, gameDt);
+    weaponSystem.update(weaponContext, gameDt);
+    _updateBarrier(gameDt);
     _updateTouchDamage();
-    _collectGems(dt);
+    _collectGems(gameDt);
     _checkDiscoveries();
     _relocateFarEnemies();
-    _updateCamera(dt);
+    _updateCamera(gameDt);
 
     _uiSyncAccumulator += dt;
     if (_uiSyncAccumulator >= 0.08) {
@@ -679,7 +687,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     _bossRoundCleared = true;
     bossesDefeated++;
     if (!endlessMode && round == GameConfig.maxRounds) {
-      endlessUnlocked = true;
+      if (!practiceRun) endlessUnlocked = true;
       winRun();
       return;
     }

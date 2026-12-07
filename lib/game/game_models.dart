@@ -61,6 +61,7 @@ abstract final class GameOverlays {
   static const settings = 'settings';
   static const roundBanner = 'roundBanner';
   static const debug = 'debug';
+  static const qaTools = 'qaTools';
 }
 
 /// Immutable snapshot of game state shared with Flutter UI overlays via Riverpod.
@@ -96,6 +97,9 @@ class HudState {
     this.offeredUpgrades = const [],
     this.upgradeLevels = const {},
     this.debugVisible = false,
+    this.practiceRun = false,
+    this.qaInvulnerable = false,
+    this.qaFastForward = false,
     this.fps = 0,
     this.activeEnemyCount = 0,
     this.activeProjectileCount = 0,
@@ -146,6 +150,9 @@ class HudState {
   final List<Upgrade> offeredUpgrades;
   final Map<String, int> upgradeLevels;
   final bool debugVisible;
+  final bool practiceRun;
+  final bool qaInvulnerable;
+  final bool qaFastForward;
   final double fps;
   final int activeEnemyCount;
   final int activeProjectileCount;

@@ -662,14 +662,16 @@ class EnemyComponent extends PositionComponent
 
   /// Deals touch damage to the active barrier on a 0.8 s per-enemy cooldown.
   void tryTouchBarrier() {
-    if (!active || touchTimer > 0) return;
+    if (!active || game.qaInvulnerable || touchTimer > 0) return;
     touchTimer = 0.8;
     game.damageBarrier(touchDamage);
   }
 
   /// Deals touch damage to the player on a 0.8 s per-enemy cooldown.
   void tryTouchPlayer() {
-    if (!active || !game.running || touchTimer > 0) return;
+    if (!active || !game.running || game.qaInvulnerable || touchTimer > 0) {
+      return;
+    }
     if (position.distanceTo(game.player.position) <= hitRadius + 24) {
       touchTimer = 0.8;
       final dealt = max(1.0, damage * (1 - game.damageReduction));
@@ -973,6 +975,10 @@ class ProjectileComponent extends PositionComponent
     }
 
     if (type == ProjectileType.enemy) {
+      if (game.qaInvulnerable) {
+        game.releaseProjectile(this);
+        return;
+      }
       if (game.hasBarrier &&
           !game.barrierBroken &&
           position.distanceTo(game.player.position) <= 160) {

@@ -100,15 +100,49 @@ void main() {
     await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
     await tester.tap(find.text('BEGIN 15-ROUND RUN'));
     await tester.pump();
+    final hudTop = find.byKey(const ValueKey('hud-top-group'));
+    expect(tester.widget<AnimatedPositioned>(hudTop).top, 18);
+
     await tester.sendKeyDownEvent(LogicalKeyboardKey.f3);
     await tester.pump();
 
     expect(find.textContaining('FPS'), findsOneWidget);
+    expect(tester.widget<AnimatedPositioned>(hudTop).top, 78);
 
     await tester.sendKeyUpEvent(LogicalKeyboardKey.f3);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.f3);
     await tester.pump();
     expect(find.textContaining('FPS'), findsNothing);
+    expect(tester.widget<AnimatedPositioned>(hudTop).top, 18);
+  });
+
+  testWidgets('QA tools entry follows the build flag', (tester) async {
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
+    await tester.tap(find.text('BEGIN 15-ROUND RUN'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Pause (Esc / P)'));
+    await tester.pump();
+
+    expect(
+      find.text('QA TOOLS'),
+      GameConfig.qaToolsEnabled ? findsOneWidget : findsNothing,
+    );
+    if (GameConfig.qaToolsEnabled) {
+      await tester.tap(find.text('QA TOOLS'));
+      await tester.pump();
+      expect(
+        find.text('PRACTICE RUN — score and progression will not be saved.'),
+        findsOneWidget,
+      );
+      expect(find.text('SPAWN SWARMER'), findsOneWidget);
+      await tester.ensureVisible(find.text('BACK TO PAUSE'));
+      await tester.tap(find.text('BACK TO PAUSE'));
+      await tester.pump();
+      expect(find.text('PAUSED'), findsOneWidget);
+    }
   });
 
   testWidgets('menu exposes endless mode after its unlock is saved', (

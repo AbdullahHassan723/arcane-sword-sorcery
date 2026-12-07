@@ -22,7 +22,8 @@ and choose upgrades to build a stronger hero.
   while the boss is active.
 - Press **Esc** or **P** to pause. Runs pause automatically when the app loses
   focus.
-- Press **F3** to toggle the live FPS and entity-count diagnostics.
+- Press **F3** to toggle the live FPS and entity-count diagnostics; the HUD
+  moves down while diagnostics are visible and returns when they are hidden.
 - A run ends when health reaches zero; standard-mode victory requires defeating
   the round-15 boss. Best score, kills, survival time, and the endless-mode
   unlock are saved locally on the device. Existing V1 scores and settings
@@ -45,6 +46,19 @@ flutter analyze
 flutter test
 flutter run
 ```
+
+For local content testing, opt into the QA panel with
+`--dart-define=ENABLE_QA_TOOLS=true`. For example:
+
+```sh
+flutter run -d windows --dart-define=ENABLE_QA_TOOLS=true
+flutter build windows --release --dart-define=ENABLE_QA_TOOLS=true
+flutter build apk --release --dart-define=ENABLE_QA_TOOLS=true
+```
+
+The QA panel is absent by default. Opening it marks the current run as a
+practice run, so its score and progression are not saved. The same
+`--dart-define` can be used with other Flutter targets.
 
 Supported and configured build targets are Android, Windows, Linux, and web.
 The GitHub Actions workflows analyze and test the project, build the desktop,
