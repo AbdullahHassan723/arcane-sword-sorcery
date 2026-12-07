@@ -19,11 +19,12 @@ import 'windows_audio_stub.dart'
 
 /// Core Flame game driving Arcane Sword & Sorcery V1.
 class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
-  ArcaneGame({this.onStateChanged, AudioService? audioService})
+  ArcaneGame({this.onStateChanged, AudioService? audioService, Random? random})
     : _audio =
           audioService ??
           windows_audio.createWindowsAudioService() ??
           FlameAudioService(),
+      _random = random ?? Random(),
       super(
         camera: CameraComponent.withFixedResolution(width: 1920, height: 1080),
       );
@@ -33,13 +34,19 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
   final void Function(HudState state)? onStateChanged;
   final AudioService _audio;
-  final Random _random = Random();
+  final Random _random;
 
   late PlayerComponent player;
   final List<EnemyComponent> enemies = [];
+  final Map<int, List<EnemyComponent>> _enemyGrid = {};
   final List<ProjectileComponent> projectiles = [];
+  final List<ProjectileComponent> _projectilePool = [];
+  final List<ImpactBurstComponent> _impactBurstPool = [];
+  final List<InfernoExplosionComponent> _infernoExplosionPool = [];
+  final List<ScorchMarkComponent> _scorchMarkPool = [];
   final List<XpGemComponent> gems = [];
   final List<DiscoveryComponent> discoveries = [];
+  final List<FloatingTextComponent> _damageTexts = [];
 
   // Sprites & animation frames
   Sprite? playerSprite;
@@ -149,6 +156,66 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     }
   }
 
+  void _rebuildEnemyGrid() {
+    for (final bucket in _enemyGrid.values) {
+      bucket.clear();
+    }
+
+    for (final enemy in enemies) {
+      if (!enemy.active) continue;
+      enemy.separationSnapshot.setFrom(enemy.position);
+      final cellX = (enemy.position.x / 96).floor();
+      final cellY = (enemy.position.y / 96).floor();
+      final key = cellX * 40 + cellY;
+      var bucket = _enemyGrid[key];
+      if (bucket == null) {
+        bucket = <EnemyComponent>[];
+        _enemyGrid[key] = bucket;
+      }
+      bucket.add(enemy);
+    }
+  }
+
+  void applyEnemySeparation(EnemyComponent enemy, double dt) {
+    const minDistance = 84.0;
+    const minDistanceSquared = minDistance * minDistance;
+    final snapshot = enemy.separationSnapshot;
+    final cellX = (snapshot.x / 96).floor();
+    final cellY = (snapshot.y / 96).floor();
+    final force = enemy.separationOffset..setZero();
+    var neighborCount = 0;
+
+    for (var x = cellX - 1; x <= cellX + 1; x++) {
+      for (var y = cellY - 1; y <= cellY + 1; y++) {
+        final bucket = _enemyGrid[x * 40 + y];
+        if (bucket == null) continue;
+        for (final neighbor in bucket) {
+          if (identical(enemy, neighbor)) continue;
+          final dx = snapshot.x - neighbor.separationSnapshot.x;
+          final dy = snapshot.y - neighbor.separationSnapshot.y;
+          final distanceSquared = dx * dx + dy * dy;
+          if (distanceSquared >= minDistanceSquared) continue;
+
+          neighborCount++;
+          if (distanceSquared == 0) {
+            force.x += enemy.poolIndex < neighbor.poolIndex ? -1 : 1;
+            continue;
+          }
+
+          final distance = sqrt(distanceSquared);
+          final strength = (minDistance - distance) / minDistance;
+          force.x += (dx / distance) * strength;
+          force.y += (dy / distance) * strength;
+        }
+      }
+    }
+
+    if (neighborCount == 0 || force.length2 == 0) return;
+    final strength = (force.length / neighborCount).clamp(0.0, 1.0);
+    force.normalize();
+    enemy.position.addScaled(force, 100 * strength * dt);
+  }
+
   void _hideOverlay(String name) {
     overlays.remove(name);
   }
@@ -219,22 +286,177 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     Color color, {
     double fontSize = 22,
     double duration = 0.7,
+    bool isDamageNumber = false,
   }) {
-    world.add(
-      FloatingTextComponent(
-        position: position + Vector2(0, -30),
-        text: text,
-        color: color,
-        fontSize: fontSize,
-        duration: duration,
-      ),
+    _damageTexts.removeWhere((floatingText) => floatingText.isRemoved);
+    if (isDamageNumber && _damageTexts.length >= 40) {
+      _damageTexts.removeAt(0).removeFromParent();
+    }
+
+    final floatingText = FloatingTextComponent(
+      position: position + Vector2(0, -30),
+      text: text,
+      color: color,
+      fontSize: fontSize,
+      duration: duration,
+      isDamageNumber: isDamageNumber,
     );
+    if (isDamageNumber) _damageTexts.add(floatingText);
+    world.add(floatingText);
   }
 
   void spawnXpGem(Vector2 position, int value) {
     final gem = XpGemComponent(position: position, value: value);
     gems.add(gem);
     world.add(gem);
+    if (gems.length > 300) _mergeNearbyXpGems();
+  }
+
+  ProjectileComponent spawnProjectile({
+    required ProjectileType type,
+    required Vector2 start,
+    required Vector2 direction,
+    Vector2? target,
+    double damage = 0,
+  }) {
+    ProjectileComponent? projectile;
+    for (final pooled in _projectilePool) {
+      if (!pooled.active && pooled.type == type) {
+        projectile = pooled;
+        break;
+      }
+    }
+
+    if (projectile == null) {
+      projectile = switch (type) {
+        ProjectileType.magic => ProjectileComponent.magic(
+          start: Vector2.zero(),
+          direction: Vector2.zero(),
+        ),
+        ProjectileType.inferno => ProjectileComponent.inferno(
+          start: Vector2.zero(),
+          direction: Vector2.zero(),
+          target: Vector2.zero(),
+        ),
+        ProjectileType.enemy => ProjectileComponent.enemy(
+          start: Vector2.zero(),
+          direction: Vector2.zero(),
+          damage: 0,
+        ),
+      };
+      _projectilePool.add(projectile);
+      world.add(projectile);
+    }
+
+    projectile.activate(
+      start: start,
+      direction: direction,
+      target: target,
+      damage: damage,
+    );
+    projectiles.add(projectile);
+    return projectile;
+  }
+
+  void releaseProjectile(ProjectileComponent projectile) {
+    projectile.deactivate();
+    projectiles.remove(projectile);
+  }
+
+  ImpactBurstComponent spawnImpactBurst(Vector2 position) {
+    final effect = _takeImpactBurst();
+    effect.activate(position);
+    return effect;
+  }
+
+  ImpactBurstComponent _takeImpactBurst() {
+    for (final effect in _impactBurstPool) {
+      if (!effect.active) return effect;
+    }
+    final effect = ImpactBurstComponent();
+    _impactBurstPool.add(effect);
+    world.add(effect);
+    return effect;
+  }
+
+  InfernoExplosionComponent spawnInfernoExplosion(Vector2 position) {
+    InfernoExplosionComponent? effect;
+    for (final pooled in _infernoExplosionPool) {
+      if (!pooled.active) {
+        effect = pooled;
+        break;
+      }
+    }
+    if (effect == null) {
+      effect = InfernoExplosionComponent();
+      _infernoExplosionPool.add(effect);
+      world.add(effect);
+    }
+    effect.activate(position);
+    return effect;
+  }
+
+  ScorchMarkComponent spawnScorchMark(Vector2 position) {
+    ScorchMarkComponent? effect;
+    for (final pooled in _scorchMarkPool) {
+      if (!pooled.active) {
+        effect = pooled;
+        break;
+      }
+    }
+    if (effect == null) {
+      effect = ScorchMarkComponent();
+      _scorchMarkPool.add(effect);
+      world.add(effect);
+    }
+    effect.activate(position);
+    return effect;
+  }
+
+  void releaseImpactBurst(ImpactBurstComponent effect) => effect.deactivate();
+
+  void releaseInfernoExplosion(InfernoExplosionComponent effect) =>
+      effect.deactivate();
+
+  void releaseScorchMark(ScorchMarkComponent effect) => effect.deactivate();
+
+  void _mergeNearbyXpGems() {
+    const cellSize = 96.0;
+    const mergeDistanceSquared = cellSize * cellSize;
+    final buckets = <(int, int), List<XpGemComponent>>{};
+    var writeIndex = 0;
+
+    for (var i = 0; i < gems.length; i++) {
+      final gem = gems[i];
+      if (gem.isRemoved) continue;
+
+      final cellX = (gem.position.x / cellSize).floor();
+      final cellY = (gem.position.y / cellSize).floor();
+      XpGemComponent? nearbyGem;
+      for (var x = cellX - 1; x <= cellX + 1; x++) {
+        for (var y = cellY - 1; y <= cellY + 1; y++) {
+          for (final candidate in buckets[(x, y)] ?? const []) {
+            if (candidate.position.distanceToSquared(gem.position) <=
+                mergeDistanceSquared) {
+              nearbyGem = candidate;
+              break;
+            }
+          }
+          if (nearbyGem != null) break;
+        }
+        if (nearbyGem != null) break;
+      }
+
+      if (nearbyGem != null) {
+        nearbyGem.merge(gem);
+        gem.removeFromParent();
+      } else {
+        gems[writeIndex++] = gem;
+        buckets.putIfAbsent((cellX, cellY), () => []).add(gem);
+      }
+    }
+
+    gems.length = writeIndex;
   }
 
   void damageBarrier(double amount) {
@@ -397,22 +619,34 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
   /// Starts a fresh 10-round run from the center of the arena.
   void startRun() {
+    for (final enemy in enemies) {
+      enemy.deactivate();
+    }
+    for (final projectile in projectiles) {
+      projectile.deactivate();
+    }
+    projectiles.clear();
+    for (final effect in _impactBurstPool) {
+      effect.deactivate();
+    }
+    for (final effect in _infernoExplosionPool) {
+      effect.deactivate();
+    }
+    for (final effect in _scorchMarkPool) {
+      effect.deactivate();
+    }
+
     for (final component in <Component>[
-      ...enemies,
-      ...projectiles,
       ...gems,
       ...discoveries,
-      ...world.children.query<ImpactBurstComponent>(),
-      ...world.children.query<InfernoExplosionComponent>(),
-      ...world.children.query<ScorchMarkComponent>(),
       ...world.children.query<FloatingTextComponent>(),
     ]) {
       component.removeFromParent();
     }
-    enemies.clear();
     projectiles.clear();
     gems.clear();
     discoveries.clear();
+    _damageTexts.clear();
 
     if (world.children.query<PlayerComponent>().isNotEmpty) {
       player.removeFromParent();
@@ -496,16 +730,18 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   }
 
   void _addArenaFloor() {
-    for (final component in world.children.query<ArenaFloorComponent>()) {
+    for (final component
+        in world.children.query<ArenaFloorComponent>().toList()) {
       component.removeFromParent();
     }
     world.add(ArenaFloorComponent());
   }
 
   void _initEnemyPool() {
+    if (enemies.isNotEmpty) return;
     final cap = kIsWeb ? 120 : 200;
     for (var i = 0; i < cap; i++) {
-      final enemy = EnemyComponent();
+      final enemy = EnemyComponent()..poolIndex = i;
       enemies.add(enemy);
       world.add(enemy);
     }
@@ -598,6 +834,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   }
 
   void endRun() {
+    if (!running) return;
     running = false;
     won = false;
     _upgradeModalOpen = false;
@@ -612,6 +849,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   }
 
   void winRun() {
+    if (!running) return;
     running = false;
     won = true;
     _upgradeModalOpen = false;
@@ -649,6 +887,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
   @override
   void update(double dt) {
+    if (running) _rebuildEnemyGrid();
     super.update(dt);
     if (!running) return;
 
@@ -679,7 +918,6 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
         _elapsedAccumulator -= 1.0;
         elapsedSeconds++;
         elapsedMinutes = elapsedSeconds ~/ 60;
-        roundTimeRemaining = max(0, roundTimeRemaining - 1);
       }
 
       _roundAccumulator += dt;
@@ -690,7 +928,6 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
           return;
         }
         round++;
-        roundTimeRemaining = 75;
         _breatherRemaining = 3.0;
         _roundBannerRemaining = 2.5;
         _showOverlay(GameOverlays.roundBanner);
@@ -701,11 +938,14 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       _spawnAccumulator += dt;
       final spawnRate = 1.0 + (round - 1) * 0.25;
       final spawnInterval = 1.0 / spawnRate;
-      if (_spawnAccumulator >= spawnInterval) {
+      var spawnedThisFrame = 0;
+      while (_spawnAccumulator >= spawnInterval && spawnedThisFrame < 3) {
         _spawnAccumulator -= spawnInterval;
         _trySpawnEnemy();
+        spawnedThisFrame++;
       }
     }
+    roundTimeRemaining = (75 - _roundAccumulator).ceil();
 
     playerHealth = min(playerMaxHealth, playerHealth + healthRegen * dt);
 
@@ -750,28 +990,31 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     }
     if (slot == null) return; // Cap reached; do not queue skipped spawns.
 
-    EnemyType type;
     final roll = _random.nextDouble();
-    if (round <= 2) {
-      type = EnemyType.swarmer;
-    } else if (round <= 4) {
-      type = roll < 0.75 ? EnemyType.swarmer : EnemyType.bruiser;
-    } else {
-      type = roll < 0.6
-          ? EnemyType.swarmer
-          : roll < 0.8
-          ? EnemyType.bruiser
-          : EnemyType.caster;
+    final type = enemyTypeForSpawn(round, roll);
+
+    final position = _randomPositionAroundPlayer();
+    slot.activate(type: type, spawnPosition: position, round: round);
+  }
+
+  Vector2 _randomPositionAroundPlayer() {
+    late Vector2 position;
+    for (var attempt = 0; attempt < 12; attempt++) {
+      final angle = _random.nextDouble() * pi * 2;
+      final radius = 1120 + _random.nextDouble() * 160;
+      position =
+          player.position + Vector2(cos(angle) * radius, sin(angle) * radius);
+      if (position.x >= 32 &&
+          position.x <= arenaSize.width - 32 &&
+          position.y >= 32 &&
+          position.y <= arenaSize.height - 32) {
+        return position;
+      }
     }
 
-    final angle = _random.nextDouble() * pi * 2;
-    final radius = 1120 + _random.nextDouble() * 160;
-    final position =
-        player.position + Vector2(cos(angle) * radius, sin(angle) * radius);
     position.x = position.x.clamp(32, arenaSize.width - 32);
     position.y = position.y.clamp(32, arenaSize.height - 32);
-
-    slot.activate(type: type, spawnPosition: position, round: round);
+    return position;
   }
 
   void _updateMagic(double dt) {
@@ -823,12 +1066,11 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     playSfx(GameSfx.magicCast);
     for (final angle in launchAngles) {
       final direction = Vector2(cos(angle), sin(angle));
-      final bolt = ProjectileComponent.magic(
+      spawnProjectile(
+        type: ProjectileType.magic,
         start: player.position + direction * 24,
         direction: direction,
       );
-      projectiles.add(bolt);
-      world.add(bolt);
     }
   }
 
@@ -861,34 +1103,46 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   }
 
   void _fireInfernoBolt() {
-    final candidates = enemies
-        .where((e) => e.active && e.position.distanceTo(player.position) <= 480)
-        .toList();
-    if (candidates.isEmpty) return;
+    const targetRangeSquared = 480 * 480;
+    const neighborRangeSquared = 120 * 120;
+    EnemyComponent? target;
+    var targetNeighborCount = -1;
+    var targetDistanceSquared = double.infinity;
 
-    candidates.sort((a, b) {
-      final aCount = enemies
-          .where((e) => e.active && e.position.distanceTo(a.position) <= 120)
-          .length;
-      final bCount = enemies
-          .where((e) => e.active && e.position.distanceTo(b.position) <= 120)
-          .length;
-      if (aCount != bCount) return bCount.compareTo(aCount);
-      return a.position
-          .distanceTo(player.position)
-          .compareTo(b.position.distanceTo(player.position));
-    });
+    for (final candidate in enemies) {
+      if (!candidate.active) continue;
+      final distanceSquared = candidate.position.distanceToSquared(
+        player.position,
+      );
+      if (distanceSquared > targetRangeSquared) continue;
 
-    final target = candidates.first;
+      var neighborCount = 0;
+      for (final enemy in enemies) {
+        if (enemy.active &&
+            enemy.position.distanceToSquared(candidate.position) <=
+                neighborRangeSquared) {
+          neighborCount++;
+        }
+      }
+
+      if (neighborCount > targetNeighborCount ||
+          (neighborCount == targetNeighborCount &&
+              distanceSquared < targetDistanceSquared)) {
+        target = candidate;
+        targetNeighborCount = neighborCount;
+        targetDistanceSquared = distanceSquared;
+      }
+    }
+
+    if (target == null) return;
     final angle = angleBetween(player.position, target.position);
     final direction = Vector2(cos(angle), sin(angle));
-    final fireball = ProjectileComponent.inferno(
+    spawnProjectile(
+      type: ProjectileType.inferno,
       start: player.position + direction * 30,
       direction: direction,
       target: target.position.clone(),
     );
-    projectiles.add(fireball);
-    world.add(fireball);
   }
 
   void _updateBarrier(double dt) {
@@ -943,8 +1197,13 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   }
 
   void _collectGems(double dt) {
-    for (final gem in gems.toList()) {
-      if (gem.isRemoved) continue;
+    var index = 0;
+    while (index < gems.length) {
+      final gem = gems[index];
+      if (gem.isRemoved) {
+        gems.removeAt(index);
+        continue;
+      }
       var distance = gem.position.distanceTo(player.position);
       if (distance <= xpPickupRadius) {
         final direction = player.position - gem.position;
@@ -959,10 +1218,11 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
             .round();
         addXp(gained);
         playSfx(GameSfx.xpPickup);
-        addFloatingText(gem.position, '+$gained XP', const Color(0xFF65D6FF));
         gem.removeFromParent();
-        gems.remove(gem);
+        gems.removeAt(index);
+        continue;
       }
+      index++;
     }
   }
 
@@ -1099,13 +1359,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     for (final enemy in enemies) {
       if (!enemy.active) continue;
       if (enemy.position.distanceTo(player.position) > 2000) {
-        final angle = _random.nextDouble() * pi * 2;
-        final radius = 1120 + _random.nextDouble() * 160;
-        final pos =
-            player.position + Vector2(cos(angle) * radius, sin(angle) * radius);
-        pos.x = pos.x.clamp(32, arenaSize.width - 32);
-        pos.y = pos.y.clamp(32, arenaSize.height - 32);
-        enemy.position.setFrom(pos);
+        enemy.position.setFrom(_randomPositionAroundPlayer());
       }
     }
   }

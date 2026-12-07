@@ -145,13 +145,36 @@ class FloatingTextComponent extends PositionComponent
     required this.color,
     this.fontSize = 22,
     this.duration = 0.7,
+    this.isDamageNumber = false,
   }) : super(position: position, priority: 30);
 
   final String text;
   final Color color;
   final double fontSize;
   final double duration;
+  final bool isDamageNumber;
+  final Paint _fadePaint = Paint();
+  Paragraph? _paragraph;
   late double life = duration;
+
+  Paragraph _buildParagraph() {
+    final paragraph =
+        ParagraphBuilder(
+            ParagraphStyle(
+              textAlign: TextAlign.center,
+              fontSize: fontSize,
+              fontWeight: FontWeight.w900,
+            ),
+          )
+          ..pushStyle(
+            TextStyle(
+              color: color,
+              shadows: [Shadow(blurRadius: 3, color: const Color(0xFF000000))],
+            ),
+          )
+          ..addText(text);
+    return paragraph.build()..layout(const ParagraphConstraints(width: 240));
+  }
 
   @override
   void update(double dt) {
@@ -164,26 +187,19 @@ class FloatingTextComponent extends PositionComponent
   @override
   void render(Canvas canvas) {
     final alpha = (life / duration).clamp(0.0, 1.0);
-    final paragraph =
-        ParagraphBuilder(
-            ParagraphStyle(
-              textAlign: TextAlign.center,
-              fontSize: fontSize,
-              fontWeight: FontWeight.w900,
-            ),
-          )
-          ..pushStyle(
-            TextStyle(
-              color: color.withValues(alpha: alpha),
-              shadows: [
-                Shadow(blurRadius: 3, color: Color.fromRGBO(0, 0, 0, alpha)),
-              ],
-            ),
-          )
-          ..addText(text);
-    final built = paragraph.build()
-      ..layout(const ParagraphConstraints(width: 240));
-    canvas.drawParagraph(built, const Offset(-120, -14));
+    if (alpha <= 0) return;
+    _paragraph ??= _buildParagraph();
+    _fadePaint.color = Color.fromARGB((alpha * 255).round(), 255, 255, 255);
+    canvas.saveLayer(null, _fadePaint);
+    canvas.drawParagraph(_paragraph!, const Offset(-120, -14));
+    canvas.restore();
+  }
+
+  @override
+  void onRemove() {
+    _paragraph?.dispose();
+    _paragraph = null;
+    super.onRemove();
   }
 }
 
@@ -558,6 +574,11 @@ class EnemyComponent extends PositionComponent
   double flashTimer = 0;
   double animTime = 0;
   bool facingRight = true;
+  final Vector2 _toPlayer = Vector2.zero();
+  final Vector2 _renderOffset = Vector2.zero();
+  final Vector2 separationSnapshot = Vector2.zero();
+  final Vector2 separationOffset = Vector2.zero();
+  int poolIndex = 0;
 
   double get touchDamage => damage;
 
@@ -589,7 +610,7 @@ class EnemyComponent extends PositionComponent
         damage = 15;
         moveSpeed = 140;
         xpValue = 5;
-        hitRadius = 36;
+        hitRadius = 28;
         size.setValues(80, 80);
       case EnemyType.caster:
         maxHealth = 30;
@@ -624,39 +645,39 @@ class EnemyComponent extends PositionComponent
     flashTimer = max(0, flashTimer - dt);
     animTime += dt;
 
-    final playerPosition = game.player.position;
-    final offset = playerPosition - position;
-    final distance = offset.length;
-    if (offset.x.abs() > 2) {
-      facingRight = offset.x >= 0;
+    _toPlayer
+      ..setFrom(game.player.position)
+      ..sub(position);
+    final distance = _toPlayer.length;
+    if (_toPlayer.x.abs() > 2) {
+      facingRight = _toPlayer.x >= 0;
     }
 
     if (type == EnemyType.caster) {
-      if (distance > 520 && distance > 0) {
-        position += (offset / distance) * moveSpeed * dt;
-      } else if (distance < 440 && distance > 0) {
-        position -= (offset / distance) * moveSpeed * dt;
+      if (distance > 104 && distance > 0) {
+        position.addScaled(_toPlayer, moveSpeed * dt / distance);
+      } else if (distance < 80 && distance > 0) {
+        position.addScaled(_toPlayer, -moveSpeed * dt / distance);
       }
       if (casterTimer >= 2.5) {
         casterTimer = 0;
         final enemyBoltCount = game.projectiles
-            .where((p) => !p.isRemoved && p.type == ProjectileType.enemy)
+            .where((p) => p.type == ProjectileType.enemy)
             .length;
         if (enemyBoltCount < 60 && distance > 0) {
-          final direction = offset / distance;
-          final bolt = ProjectileComponent.enemy(
-            start: position.clone(),
-            direction: direction,
+          game.spawnProjectile(
+            type: ProjectileType.enemy,
+            start: position,
+            direction: _toPlayer,
             damage: damage,
           );
-          game.projectiles.add(bolt);
-          game.world.add(bolt);
         }
       }
     } else if (distance > 0) {
-      position += (offset / distance) * moveSpeed * dt;
+      position.addScaled(_toPlayer, moveSpeed * dt / distance);
     }
 
+    game.applyEnemySeparation(this, dt);
     position.x = position.x.clamp(24, ArcaneGame.arenaSize.width - 24);
     position.y = position.y.clamp(24, ArcaneGame.arenaSize.height - 24);
   }
@@ -670,7 +691,7 @@ class EnemyComponent extends PositionComponent
 
   /// Deals touch damage to the player on a 0.8 s per-enemy cooldown.
   void tryTouchPlayer() {
-    if (!active || touchTimer > 0) return;
+    if (!active || !game.running || touchTimer > 0) return;
     if (position.distanceTo(game.player.position) <= hitRadius + 24) {
       touchTimer = 0.8;
       final dealt = max(1.0, damage * (1 - game.damageReduction));
@@ -688,7 +709,7 @@ class EnemyComponent extends PositionComponent
     if (!active) return;
     health -= amount;
     if (knockbackDirection.length2 > 0) {
-      position += knockbackDirection * knockback;
+      position.addScaled(knockbackDirection, knockback);
       position.x = position.x.clamp(24, ArcaneGame.arenaSize.width - 24);
       position.y = position.y.clamp(24, ArcaneGame.arenaSize.height - 24);
     }
@@ -697,6 +718,7 @@ class EnemyComponent extends PositionComponent
       position,
       amount.round().toString(),
       const Color(0xFFFFFFFF),
+      isDamageNumber: true,
     );
     if (health <= 0) {
       game.kills++;
@@ -717,9 +739,10 @@ class EnemyComponent extends PositionComponent
       final idx = (animTime * 5).floor() % frames.length;
       canvas.save();
       if (!facingRight) canvas.scale(-1, 1);
+      _renderOffset.setValues(-half, -half);
       frames[idx].render(
         canvas,
-        position: Vector2(-half, -half),
+        position: _renderOffset,
         size: Vector2.all(drawSize),
         overridePaint: paint,
       );
@@ -729,9 +752,10 @@ class EnemyComponent extends PositionComponent
       if (sprite != null) {
         canvas.save();
         if (!facingRight) canvas.scale(-1, 1);
+        _renderOffset.setValues(-half, -half);
         sprite.render(
           canvas,
-          position: Vector2(-half, -half),
+          position: _renderOffset,
           size: Vector2.all(drawSize),
           overridePaint: paint,
         );
@@ -782,28 +806,32 @@ enum ProjectileType { magic, inferno, enemy }
 /// Projectile for Basic Magic bolts, Inferno fireballs, and Enemy caster bolts.
 class ProjectileComponent extends PositionComponent
     with HasGameReference<ArcaneGame> {
-  ProjectileComponent.magic({required Vector2 start, required this.direction})
-    : type = ProjectileType.magic,
-      damage = 8,
-      speed = 480,
-      distanceRemaining = 480,
-      target = null,
-      super(
-        position: start,
-        size: Vector2.all(32),
-        anchor: Anchor.center,
-        priority: 12,
-      );
+  ProjectileComponent.magic({
+    required Vector2 start,
+    required Vector2 direction,
+  }) : type = ProjectileType.magic,
+       direction = direction.clone(),
+       damage = 8,
+       speed = 480,
+       distanceRemaining = 480,
+       target = null,
+       super(
+         position: start,
+         size: Vector2.all(32),
+         anchor: Anchor.center,
+         priority: 12,
+       );
 
   ProjectileComponent.inferno({
     required Vector2 start,
-    required this.direction,
+    required Vector2 direction,
     required Vector2 target,
   }) : type = ProjectileType.inferno,
+       direction = direction.clone(),
        damage = 18,
        speed = 360,
        distanceRemaining = start.distanceTo(target),
-       target = target,
+       target = target.clone(),
        super(
          position: start,
          size: Vector2.all(40),
@@ -813,9 +841,10 @@ class ProjectileComponent extends PositionComponent
 
   ProjectileComponent.enemy({
     required Vector2 start,
-    required this.direction,
+    required Vector2 direction,
     required this.damage,
   }) : type = ProjectileType.enemy,
+       direction = direction.clone(),
        speed = 360,
        distanceRemaining = 640,
        target = null,
@@ -828,22 +857,72 @@ class ProjectileComponent extends PositionComponent
 
   final ProjectileType type;
   final Vector2 direction;
-  final double damage;
-  final double speed;
+  double damage;
+  double speed;
   double distanceRemaining;
   Vector2? target;
   bool exploded = false;
+  bool active = true;
   double animTime = 0;
+  final Vector2 _scratch = Vector2.zero();
+  final Vector2 _renderOffset = Vector2.zero();
+  final Vector2 _renderSize = Vector2.zero();
+
+  void activate({
+    required Vector2 start,
+    required Vector2 direction,
+    Vector2? target,
+    double damage = 0,
+  }) {
+    position.setFrom(start);
+    this.direction.setFrom(direction);
+    if (this.direction.length2 > 0) this.direction.normalize();
+    if (type == ProjectileType.inferno) {
+      (this.target ??= Vector2.zero()).setFrom(target!);
+    } else {
+      this.target = null;
+    }
+
+    switch (type) {
+      case ProjectileType.magic:
+        this.damage = 8;
+        speed = 480;
+        distanceRemaining = 480;
+      case ProjectileType.inferno:
+        this.damage = 18;
+        speed = 360;
+        distanceRemaining = position.distanceTo(this.target!);
+      case ProjectileType.enemy:
+        this.damage = damage;
+        speed = 360;
+        distanceRemaining = 640;
+    }
+    exploded = false;
+    active = true;
+    animTime = 0;
+  }
+
+  void deactivate() {
+    active = false;
+  }
 
   @override
   void update(double dt) {
+    if (!active) return;
     super.update(dt);
+    if (type == ProjectileType.enemy && !game.running) {
+      game.releaseProjectile(this);
+      return;
+    }
     animTime += dt;
 
     if (type == ProjectileType.inferno && target != null) {
-      final toTarget = target! - position;
-      final desired = toTarget.length2 > 0 ? toTarget.normalized() : direction;
-      position += desired * speed * dt;
+      _scratch
+        ..setFrom(target!)
+        ..sub(position);
+      if (_scratch.length2 <= 0) _scratch.setFrom(direction);
+      if (_scratch.length2 > 0) _scratch.normalize();
+      position.addScaled(_scratch, speed * dt);
       distanceRemaining -= speed * dt;
 
       // Explode on arrival OR first enemy contact
@@ -862,11 +941,10 @@ class ProjectileComponent extends PositionComponent
         return;
       }
     } else {
-      position += direction * speed * dt;
+      position.addScaled(direction, speed * dt);
       distanceRemaining -= speed * dt;
       if (distanceRemaining <= 0) {
-        removeFromParent();
-        game.projectiles.remove(this);
+        game.releaseProjectile(this);
         return;
       }
     }
@@ -876,8 +954,7 @@ class ProjectileComponent extends PositionComponent
           !game.barrierBroken &&
           position.distanceTo(game.player.position) <= 160) {
         game.damageBarrier(damage);
-        removeFromParent();
-        game.projectiles.remove(this);
+        game.releaseProjectile(this);
         return;
       }
       if (position.distanceTo(game.player.position) <= 28) {
@@ -885,22 +962,26 @@ class ProjectileComponent extends PositionComponent
         game.playerHealth = max(0, game.playerHealth - dealt);
         game.player.hurtFlashTimer = 0.12;
         game.playSfx(GameSfx.playerHurt);
-        removeFromParent();
-        game.projectiles.remove(this);
+        game.releaseProjectile(this);
         if (game.playerHealth <= 0) game.endRun();
+        return;
       }
     } else if (type == ProjectileType.magic) {
       for (final enemy in game.enemies) {
         if (enemy.active &&
             position.distanceTo(enemy.position) <= 12 + enemy.hitRadius) {
-          final knockDir = (enemy.position - position).length2 > 0
-              ? (enemy.position - position).normalized()
-              : direction;
-          enemy.takeHit(game.magicDamage, knockDir, 8);
+          _scratch
+            ..setFrom(enemy.position)
+            ..sub(position);
+          if (_scratch.length2 > 0) _scratch.normalize();
+          enemy.takeHit(
+            game.magicDamage,
+            _scratch.length2 > 0 ? _scratch : direction,
+            8,
+          );
           game.playSfx(GameSfx.magicHit);
-          game.world.add(ImpactBurstComponent(position: position.clone()));
-          removeFromParent();
-          game.projectiles.remove(this);
+          game.spawnImpactBurst(position);
+          game.releaseProjectile(this);
           return;
         }
       }
@@ -910,14 +991,14 @@ class ProjectileComponent extends PositionComponent
   void _explodeInferno() {
     if (exploded) return;
     exploded = true;
-    game.world.add(InfernoExplosionComponent(position: position.clone()));
-    game.world.add(ScorchMarkComponent(position: position.clone()));
-    removeFromParent();
-    game.projectiles.remove(this);
+    game.spawnInfernoExplosion(position);
+    game.spawnScorchMark(position);
+    game.releaseProjectile(this);
   }
 
   @override
   void render(Canvas canvas) {
+    if (!active) return;
     final flightAngle = atan2(direction.y, direction.x);
     if (type == ProjectileType.inferno) {
       // Short fiery trail
@@ -933,10 +1014,12 @@ class ProjectileComponent extends PositionComponent
         final idx = (animTime * 16).floor() % frames.length;
         canvas.save();
         canvas.rotate(flightAngle);
+        _renderOffset.setValues(-20, -20);
+        _renderSize.setValues(40, 40);
         frames[idx].render(
           canvas,
-          position: Vector2(-20, -20),
-          size: Vector2.all(40),
+          position: _renderOffset,
+          size: _renderSize,
           overridePaint: _pixelPaint,
         );
         canvas.restore();
@@ -951,10 +1034,12 @@ class ProjectileComponent extends PositionComponent
       final frames = game.enemyBoltFrames;
       if (frames.isNotEmpty) {
         final idx = (animTime * 10).floor() % frames.length;
+        _renderOffset.setValues(-14, -14);
+        _renderSize.setValues(28, 28);
         frames[idx].render(
           canvas,
-          position: Vector2(-14, -14),
-          size: Vector2.all(28),
+          position: _renderOffset,
+          size: _renderSize,
           overridePaint: _pixelPaint,
         );
         return;
@@ -978,10 +1063,12 @@ class ProjectileComponent extends PositionComponent
         final idx = (animTime * 16).floor() % frames.length;
         canvas.save();
         canvas.rotate(flightAngle);
+        _renderOffset.setValues(-16, -16);
+        _renderSize.setValues(32, 32);
         frames[idx].render(
           canvas,
-          position: Vector2(-16, -16),
-          size: Vector2.all(32),
+          position: _renderOffset,
+          size: _renderSize,
           overridePaint: _pixelPaint,
         );
         canvas.restore();
@@ -999,28 +1086,44 @@ class ProjectileComponent extends PositionComponent
 /// 3-frame impact burst where a Basic Magic bolt hits.
 class ImpactBurstComponent extends PositionComponent
     with HasGameReference<ArcaneGame> {
-  ImpactBurstComponent({required Vector2 position})
-    : super(position: position, anchor: Anchor.center, priority: 14);
+  ImpactBurstComponent()
+    : super(position: Vector2.zero(), anchor: Anchor.center, priority: 14);
 
   double elapsed = 0;
+  bool active = false;
+  final Vector2 _renderOffset = Vector2.zero();
+  final Vector2 _renderSize = Vector2.all(48);
   static const double duration = 0.15;
+
+  void activate(Vector2 position) {
+    this.position.setFrom(position);
+    elapsed = 0;
+    active = true;
+  }
+
+  void deactivate() {
+    active = false;
+  }
 
   @override
   void update(double dt) {
+    if (!active) return;
     super.update(dt);
     elapsed += dt;
-    if (elapsed >= duration) removeFromParent();
+    if (elapsed >= duration) game.releaseImpactBurst(this);
   }
 
   @override
   void render(Canvas canvas) {
+    if (!active) return;
     final frames = game.magicImpactFrames;
     if (frames.isNotEmpty) {
       final idx = min(frames.length - 1, ((elapsed / duration) * 3).floor());
+      _renderOffset.setValues(-24, -24);
       frames[idx].render(
         canvas,
-        position: Vector2(-24, -24),
-        size: Vector2.all(48),
+        position: _renderOffset,
+        size: _renderSize,
         overridePaint: _pixelPaint,
       );
     }
@@ -1030,15 +1133,31 @@ class ImpactBurstComponent extends PositionComponent
 /// 6-frame Inferno Burst explosion over 0.3 s; applies damage on frame 2.
 class InfernoExplosionComponent extends PositionComponent
     with HasGameReference<ArcaneGame> {
-  InfernoExplosionComponent({required Vector2 position})
-    : super(position: position, anchor: Anchor.center, priority: 15);
+  InfernoExplosionComponent()
+    : super(position: Vector2.zero(), anchor: Anchor.center, priority: 15);
 
   double elapsed = 0;
   static const double duration = 0.3;
   bool _damageApplied = false;
+  bool active = false;
+  final Vector2 _scratch = Vector2.zero();
+  final Vector2 _renderOffset = Vector2.zero();
+  final Vector2 _renderSize = Vector2.all(240);
+
+  void activate(Vector2 position) {
+    this.position.setFrom(position);
+    elapsed = 0;
+    _damageApplied = false;
+    active = true;
+  }
+
+  void deactivate() {
+    active = false;
+  }
 
   @override
   void update(double dt) {
+    if (!active) return;
     super.update(dt);
     elapsed += dt;
     // Frame 2 begins at duration * (1/6) = 0.05 s
@@ -1048,27 +1167,33 @@ class InfernoExplosionComponent extends PositionComponent
       game.triggerShake(intensity: 10.0, duration: 0.22);
       for (final enemy in game.enemies) {
         if (!enemy.active) continue;
-        if (enemy.position.distanceTo(position) <= 120 + enemy.hitRadius) {
-          final delta = enemy.position - position;
-          final knockback = delta.length2 > 0
-              ? delta.normalized()
-              : Vector2(1, 0);
-          enemy.takeHit(game.infernoDamage, knockback, 24);
+        _scratch
+          ..setFrom(enemy.position)
+          ..sub(position);
+        if (_scratch.length <= 120 + enemy.hitRadius) {
+          if (_scratch.length2 > 0) {
+            _scratch.normalize();
+          } else {
+            _scratch.setValues(1, 0);
+          }
+          enemy.takeHit(game.infernoDamage, _scratch, 24);
         }
       }
     }
-    if (elapsed >= duration) removeFromParent();
+    if (elapsed >= duration) game.releaseInfernoExplosion(this);
   }
 
   @override
   void render(Canvas canvas) {
+    if (!active) return;
     final frames = game.infernoExplosionFrames;
     if (frames.isNotEmpty) {
       final idx = min(frames.length - 1, ((elapsed / duration) * 6).floor());
+      _renderOffset.setValues(-120, -120);
       frames[idx].render(
         canvas,
-        position: Vector2(-120, -120),
-        size: Vector2.all(240),
+        position: _renderOffset,
+        size: _renderSize,
         overridePaint: _pixelPaint,
       );
     } else {
@@ -1085,31 +1210,48 @@ class InfernoExplosionComponent extends PositionComponent
 /// Charred ground decal left by Inferno Burst, fading over 1.0 s.
 class ScorchMarkComponent extends PositionComponent
     with HasGameReference<ArcaneGame> {
-  ScorchMarkComponent({required Vector2 position})
-    : super(position: position, anchor: Anchor.center, priority: -5);
+  ScorchMarkComponent()
+    : super(position: Vector2.zero(), anchor: Anchor.center, priority: -5);
 
   double life = 1.0;
+  bool active = false;
+  final Vector2 _renderOffset = Vector2.zero();
+  final Vector2 _renderSize = Vector2.all(240);
+  final Paint _scorchPaint = Paint()
+    ..filterQuality = FilterQuality.none
+    ..isAntiAlias = false;
+
+  void activate(Vector2 position) {
+    this.position.setFrom(position);
+    life = 1.0;
+    active = true;
+  }
+
+  void deactivate() {
+    active = false;
+  }
 
   @override
   void update(double dt) {
+    if (!active) return;
     super.update(dt);
     life -= dt;
-    if (life <= 0) removeFromParent();
+    if (life <= 0) game.releaseScorchMark(this);
   }
 
   @override
   void render(Canvas canvas) {
+    if (!active) return;
     final alpha = life.clamp(0.0, 1.0);
     final sprite = game.scorchSprite;
     if (sprite != null) {
+      _renderOffset.setValues(-120, -120);
+      _scorchPaint.color = Color.fromRGBO(255, 255, 255, alpha);
       sprite.render(
         canvas,
-        position: Vector2(-120, -120),
-        size: Vector2.all(240),
-        overridePaint: Paint()
-          ..filterQuality = FilterQuality.none
-          ..isAntiAlias = false
-          ..color = Color.fromRGBO(255, 255, 255, alpha),
+        position: _renderOffset,
+        size: _renderSize,
+        overridePaint: _scorchPaint,
       );
     } else {
       canvas.drawCircle(
@@ -1132,7 +1274,11 @@ class XpGemComponent extends PositionComponent
         priority: 5,
       );
 
-  final int value;
+  int value;
+
+  void merge(XpGemComponent other) {
+    value += other.value;
+  }
 
   @override
   void render(Canvas canvas) {
@@ -1232,6 +1378,13 @@ class DiscoveryComponent extends PositionComponent
       );
     }
 
+    _nameParagraph ??= _buildNameParagraph();
+    canvas.drawParagraph(_nameParagraph!, const Offset(-90, 52));
+  }
+
+  Paragraph? _nameParagraph;
+
+  Paragraph _buildNameParagraph() {
     final paragraph =
         ParagraphBuilder(
             ParagraphStyle(
@@ -1247,8 +1400,13 @@ class DiscoveryComponent extends PositionComponent
             ),
           )
           ..addText(name.toUpperCase());
-    final built = paragraph.build()
-      ..layout(const ParagraphConstraints(width: 180));
-    canvas.drawParagraph(built, const Offset(-90, 52));
+    return paragraph.build()..layout(const ParagraphConstraints(width: 180));
+  }
+
+  @override
+  void onRemove() {
+    _nameParagraph?.dispose();
+    _nameParagraph = null;
+    super.onRemove();
   }
 }

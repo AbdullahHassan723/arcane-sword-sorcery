@@ -5,6 +5,16 @@ import 'package:flame/components.dart';
 /// Enemy archetypes available in V1.
 enum EnemyType { swarmer, bruiser, caster }
 
+/// Chooses an enemy type for a spawn using a [roll] from 0.0 to 1.0.
+EnemyType enemyTypeForSpawn(int round, double roll) {
+  if (round <= 2) return EnemyType.swarmer;
+  if (round <= 4) {
+    return roll < 0.75 ? EnemyType.swarmer : EnemyType.bruiser;
+  }
+  if (roll < 0.6) return EnemyType.swarmer;
+  return roll < 0.8 ? EnemyType.bruiser : EnemyType.caster;
+}
+
 /// Discoverable shrines/powers placed around the arena.
 enum DiscoveryType { basicMagic, strongerSword, barrier, infernoBurst }
 

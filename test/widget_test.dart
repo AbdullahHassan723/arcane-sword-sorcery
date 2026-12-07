@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:arcane_sword_sorcery/game/arcane_game.dart';
+import 'package:arcane_sword_sorcery/game/arcane_components.dart';
 import 'package:arcane_sword_sorcery/game/audio_service.dart';
 import 'package:arcane_sword_sorcery/game/game_models.dart';
 import 'package:arcane_sword_sorcery/main.dart';
@@ -79,6 +80,188 @@ void main() {
 
     expect(game.running, isFalse);
     expect(game.won, isTrue);
+  });
+
+  test('round countdown is rounded up from the round accumulator', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+
+    game.update(0.25);
+    expect(game.roundTimeRemaining, 75);
+
+    game.update(1.0);
+    expect(game.roundTimeRemaining, 74);
+  });
+
+  test('damage floating text is capped at 40 and keeps the newest numbers', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+
+    for (var i = 0; i < 45; i++) {
+      game.addFloatingText(
+        game.player.position,
+        '$i',
+        const Color(0xFFFFFFFF),
+        isDamageNumber: true,
+      );
+    }
+
+    final damageTexts = game.world.children
+        .query<FloatingTextComponent>()
+        .where((text) => text.isDamageNumber)
+        .toList();
+    expect(damageTexts, hasLength(40));
+    expect(damageTexts.map((text) => text.text), isNot(contains('0')));
+    expect(damageTexts.map((text) => text.text), contains('44'));
+  });
+
+  test('XP gems merge nearby above the population threshold', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    final position = game.player.position.clone() + Vector2(500, 0);
+
+    for (var i = 0; i < 301; i++) {
+      game.spawnXpGem(position.clone(), 1);
+    }
+
+    expect(game.gems, hasLength(1));
+    expect(game.gems.single.value, 301);
+  });
+
+  test('XP collection removes gems in place and preserves their value', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    for (var i = 0; i < 4; i++) {
+      game.spawnXpGem(game.player.position.clone(), 1);
+    }
+
+    game.update(0);
+
+    expect(game.gems, isEmpty);
+    expect(game.xp, 4);
+  });
+
+  test('inferno targets the nearest enemy in the densest nearby group', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    game.hasInferno = true;
+    game.infernoCooldown = 0.01;
+
+    final clusteredEnemies = game.enemies.take(3).toList();
+    for (var i = 0; i < clusteredEnemies.length; i++) {
+      clusteredEnemies[i].activate(
+        type: EnemyType.swarmer,
+        spawnPosition: game.player.position + Vector2(150 + i * 30, 0),
+        round: 1,
+      );
+    }
+    game.enemies[3].activate(
+      type: EnemyType.swarmer,
+      spawnPosition: game.player.position + Vector2(0, 400),
+      round: 1,
+    );
+
+    game.update(0.02);
+    game.update(0.21);
+
+    final infernoBolt = game.projectiles
+        .where((projectile) => projectile.type == ProjectileType.inferno)
+        .single;
+    expect(
+      infernoBolt.target!.x,
+      closeTo(clusteredEnemies.first.position.x, 1e-6),
+    );
+    expect(
+      infernoBolt.target!.y,
+      closeTo(clusteredEnemies.first.position.y, 1e-6),
+    );
+  });
+
+  test('projectiles and effects reuse released component instances', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+
+    final projectile = game.spawnProjectile(
+      type: ProjectileType.magic,
+      start: Vector2(100, 100),
+      direction: Vector2(1, 0),
+    );
+    game.releaseProjectile(projectile);
+    final reusedProjectile = game.spawnProjectile(
+      type: ProjectileType.magic,
+      start: Vector2(200, 200),
+      direction: Vector2(0, 1),
+    );
+    expect(identical(reusedProjectile, projectile), isTrue);
+    expect(reusedProjectile.position, Vector2(200, 200));
+
+    final impact = game.spawnImpactBurst(Vector2(100, 100));
+    game.releaseImpactBurst(impact);
+    expect(identical(game.spawnImpactBurst(Vector2.zero()), impact), isTrue);
+
+    final explosion = game.spawnInfernoExplosion(Vector2(100, 100));
+    game.releaseInfernoExplosion(explosion);
+    expect(
+      identical(game.spawnInfernoExplosion(Vector2.zero()), explosion),
+      isTrue,
+    );
+
+    final scorch = game.spawnScorchMark(Vector2(100, 100));
+    game.releaseScorchMark(scorch);
+    expect(identical(game.spawnScorchMark(Vector2.zero()), scorch), isTrue);
+  });
+
+  test('run end and victory transitions only happen once', () {
+    var endStateChanges = 0;
+    final defeatedGame = ArcaneGame(
+      audioService: const SilentAudioService(),
+      onStateChanged: (_) => endStateChanges++,
+    )..startRun();
+
+    defeatedGame.endRun();
+    defeatedGame.endRun();
+    defeatedGame.winRun();
+
+    expect(defeatedGame.won, isFalse);
+    expect(endStateChanges, 2);
+
+    var victoryStateChanges = 0;
+    final victoriousGame = ArcaneGame(
+      audioService: const SilentAudioService(),
+      onStateChanged: (_) => victoryStateChanges++,
+    )..startRun();
+
+    victoriousGame.winRun();
+    victoriousGame.winRun();
+    victoriousGame.endRun();
+
+    expect(victoriousGame.won, isTrue);
+    expect(victoryStateChanges, 2);
+  });
+
+  test('enemy touch and bolts do not damage after a run ends', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    final enemy = game.enemies.first
+      ..activate(
+        type: EnemyType.swarmer,
+        spawnPosition: game.player.position.clone(),
+        round: 1,
+      );
+    game.endRun();
+    enemy.tryTouchPlayer();
+    expect(game.playerHealth, 100);
+
+    final bolt = ProjectileComponent.enemy(
+      start: game.player.position.clone(),
+      direction: Vector2.zero(),
+      damage: 20,
+    );
+    game.projectiles.add(bolt);
+    game.world.add(bolt);
+    bolt.update(0);
+
+    expect(game.playerHealth, 100);
   });
 
   testWidgets('round and time counters adapt to window width', (tester) async {
@@ -221,8 +404,230 @@ void main() {
     expect(distances[3], closeTo(3000, 20));
   });
 
-  test('magic upgrades are gated until basic magic is discovered', () {
+  test('enemy pool is retained and deactivated between runs', () {
     final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    final pooledEnemy = game.enemies.first;
+    pooledEnemy.activate(
+      type: EnemyType.bruiser,
+      spawnPosition: game.player.position.clone(),
+      round: 1,
+    );
+
+    game.startRun();
+
+    expect(game.enemies, hasLength(200));
+    expect(identical(game.enemies.first, pooledEnemy), isTrue);
+    expect(game.enemies.every((enemy) => !enemy.active), isTrue);
+  });
+
+  test('enemy separation spreads neighbors without overlap', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    final spawnPosition = game.player.position.clone() + Vector2(300, 0);
+    final clusteredEnemies = game.enemies.take(4).toList();
+    for (final enemy in clusteredEnemies) {
+      enemy.activate(
+        type: EnemyType.swarmer,
+        spawnPosition: spawnPosition,
+        round: 1,
+      );
+    }
+
+    game.update(1 / 60);
+
+    for (var i = 0; i < clusteredEnemies.length; i++) {
+      for (var j = i + 1; j < clusteredEnemies.length; j++) {
+        expect(
+          clusteredEnemies[i].position.distanceTo(clusteredEnemies[j].position),
+          greaterThan(0),
+        );
+      }
+    }
+  });
+
+  test('bruiser hit radius matches the documented proportion', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    final bruiser = game.enemies.first;
+    bruiser.activate(
+      type: EnemyType.bruiser,
+      spawnPosition: game.player.position.clone(),
+      round: 1,
+    );
+
+    expect(bruiser.hitRadius, 28);
+  });
+
+  test('sword-only play can hit casters in rounds 8 through 10', () {
+    for (var round = 8; round <= 10; round++) {
+      final game = ArcaneGame(audioService: const SilentAudioService());
+      game.startRun();
+      game.round = round;
+      final caster = game.enemies.first
+        ..activate(
+          type: EnemyType.caster,
+          spawnPosition: game.player.position + Vector2(450, 0),
+          round: round,
+        );
+
+      for (var frame = 0; frame < 600 && caster.active; frame++) {
+        const dt = 1 / 60;
+        caster.update(dt);
+        game.player.update(dt);
+        game.player.updateSword(dt);
+      }
+
+      expect(caster.health, lessThan(caster.maxHealth), reason: 'round $round');
+    }
+  });
+
+  test('enemy spawner catches up at most three spawns per frame', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      random: Random(42),
+    );
+    game.startRun();
+
+    game.update(10);
+    expect(game.enemies.where((enemy) => enemy.active), hasLength(3));
+
+    game.update(0);
+    expect(game.enemies.where((enemy) => enemy.active), hasLength(6));
+  });
+
+  test('enemy spawn rate follows the configured rate for each round', () {
+    final expectedSpawnsByRound = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3];
+
+    for (var round = 1; round <= 10; round++) {
+      final game = ArcaneGame(
+        audioService: const SilentAudioService(),
+        random: Random(42),
+      );
+      game.startRun();
+      game.round = round;
+
+      game.update(1);
+
+      expect(
+        game.enemies.where((enemy) => enemy.active),
+        hasLength(expectedSpawnsByRound[round - 1]),
+        reason: 'round $round',
+      );
+    }
+  });
+
+  test('enemy type mix follows the configured round bands', () {
+    for (final round in [1, 2]) {
+      for (final roll in [0.0, 0.74, 0.75, 0.99]) {
+        expect(enemyTypeForSpawn(round, roll), EnemyType.swarmer);
+      }
+    }
+
+    for (final round in [3, 4]) {
+      expect(enemyTypeForSpawn(round, 0.749), EnemyType.swarmer);
+      expect(enemyTypeForSpawn(round, 0.75), EnemyType.bruiser);
+    }
+
+    for (final round in [5, 10]) {
+      expect(enemyTypeForSpawn(round, 0.599), EnemyType.swarmer);
+      expect(enemyTypeForSpawn(round, 0.6), EnemyType.bruiser);
+      expect(enemyTypeForSpawn(round, 0.799), EnemyType.bruiser);
+      expect(enemyTypeForSpawn(round, 0.8), EnemyType.caster);
+    }
+  });
+
+  test('spawns skipped at the active enemy cap are not queued', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      random: Random(42),
+    );
+    game.startRun();
+    for (final enemy in game.enemies) {
+      enemy
+        ..active = true
+        ..position.setValues(5000, 3000);
+    }
+
+    game.update(1);
+    expect(game.enemies.where((enemy) => enemy.active), hasLength(200));
+
+    game.enemies.first.deactivate();
+    game.update(0);
+
+    expect(game.enemies.where((enemy) => enemy.active), hasLength(199));
+  });
+
+  test('enemy spawns near a wall stay at their intended distance', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      random: Random(42),
+    );
+    game.startRun();
+    game.player.position.setValues(100, ArcaneGame.arenaCenter.dy);
+
+    game.update(1);
+
+    final spawned = game.enemies.where((enemy) => enemy.active).single;
+    final distance = spawned.position.distanceTo(game.player.position);
+    expect(distance, inInclusiveRange(1120, 1280));
+    expect(distance, greaterThanOrEqualTo(1100));
+    expect(
+      spawned.position.x,
+      inInclusiveRange(32, ArcaneGame.arenaSize.width - 32),
+    );
+    expect(
+      spawned.position.y,
+      inInclusiveRange(32, ArcaneGame.arenaSize.height - 32),
+    );
+    expect(spawned.position.x, greaterThan(32));
+  });
+
+  test('enemy spawn positions repeat with the same random seed', () {
+    Vector2 spawnPosition(int seed) {
+      final game = ArcaneGame(
+        audioService: const SilentAudioService(),
+        random: Random(seed),
+      );
+      game.startRun();
+      game.update(1);
+      return game.enemies.firstWhere((enemy) => enemy.active).position.clone();
+    }
+
+    final first = spawnPosition(42);
+    final second = spawnPosition(42);
+    expect(second.x, first.x);
+    expect(second.y, first.y);
+  });
+
+  test('far enemies relocate near a wall without being clamped onto it', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      random: Random(42),
+    );
+    game.startRun();
+    game.player.position.setValues(100, ArcaneGame.arenaCenter.dy);
+    final farEnemies = game.enemies.take(16).toList();
+    for (final enemy in farEnemies) {
+      enemy
+        ..active = true
+        ..position.setValues(4000, ArcaneGame.arenaCenter.dy);
+    }
+
+    game.update(0);
+
+    for (final enemy in farEnemies) {
+      final distance = enemy.position.distanceTo(game.player.position);
+      expect(distance, inInclusiveRange(1120, 1280));
+      expect(enemy.position.x, greaterThan(32));
+    }
+  });
+
+  test('magic upgrades are gated until basic magic is discovered', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      random: Random(42),
+    );
     game.startRun();
     game.pendingLevelUps = 1;
     game.hasMagic = false;
