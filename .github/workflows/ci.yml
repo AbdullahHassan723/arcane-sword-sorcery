@@ -38,8 +38,10 @@ jobs:
             path: build/web
           - target: android
             os: ubuntu-latest
-            command: flutter build apk --debug
-            path: build/app/outputs/flutter-apk/app-debug.apk
+            command: flutter build apk --release && flutter build appbundle --release
+            path: |
+              build/app/outputs/flutter-apk/app-release.apk
+              build/app/outputs/bundle/release/app-release.aab
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
