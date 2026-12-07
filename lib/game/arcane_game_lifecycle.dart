@@ -1,8 +1,11 @@
 part of 'arcane_game.dart';
 
 extension ArcaneGameLifecycle on ArcaneGame {
-  /// Starts a fresh 10-round run from the center of the arena.
-  void startRun() {
+  /// Starts a fresh run from the center of the arena.
+  void startRun({bool endless = false}) {
+    if (endless && !endlessUnlocked) {
+      throw StateError('Endless mode is not unlocked yet.');
+    }
     _runSequence++;
     for (final enemy in enemies) {
       enemy.deactivate();
@@ -39,6 +42,15 @@ extension ArcaneGameLifecycle on ArcaneGame {
 
     round = 1;
     roundTimeRemaining = GameConfig.roundDurationSeconds;
+    endlessMode = endless;
+    goldEarned = 0;
+    bossesDefeated = 0;
+    relicsHeld.clear();
+    className = GameConfig.defaultClassName;
+    arenaName = GameConfig.defaultArenaName;
+    _currentBoss = null;
+    _bossEnrageRemaining = 0;
+    _bossRoundCleared = false;
     elapsedSeconds = 0;
     elapsedMinutes = 0;
     kills = 0;
@@ -46,25 +58,27 @@ extension ArcaneGameLifecycle on ArcaneGame {
     xp = 0;
     xpForNextLevel = GameConfig.initialXpRequirement;
     pendingLevelUps = 0;
-    playerMaxHealth = 100;
-    playerHealth = 100;
-    moveSpeed = 320;
-    xpPickupRadius = 192;
-    healthRegen = 0;
-    damageReduction = 0;
-    swordDamage = 10;
-    swordCooldown = 1.0;
-    swordReach = 96;
-    magicDamage = 8;
-    magicCooldown = 1.5;
-    magicProjectiles = 1;
+    playerMaxHealth = playerBaseStats.maxHealth;
+    playerHealth = playerBaseStats.maxHealth;
+    moveSpeed = playerBaseStats.moveSpeed;
+    xpPickupRadius = playerBaseStats.xpPickupRadius;
+    healthRegen = playerBaseStats.healthRegen;
+    damageReduction = playerBaseStats.damageReduction;
+    xpBonus = playerBaseStats.xpBonus;
+    swordDamage = playerBaseStats.sword.damage;
+    swordCooldown = playerBaseStats.sword.cooldown;
+    swordReach = playerBaseStats.sword.reach;
+    magicDamage = playerBaseStats.magic.damage;
+    magicCooldown = playerBaseStats.magic.cooldown;
+    magicProjectiles = playerBaseStats.magic.projectiles;
     hasMagic = false;
     hasStrongerSword = false;
     hasBarrier = false;
     hasInferno = false;
-    infernoDamage = 18;
-    barrierHealth = 60;
-    barrierMaxHealth = 60;
+    infernoDamage = playerBaseStats.inferno.damage;
+    infernoCooldown = playerBaseStats.inferno.cooldown;
+    barrierHealth = playerBaseStats.barrierHealth;
+    barrierMaxHealth = playerBaseStats.barrierHealth;
     barrierBroken = false;
     barrierRespawnTimer = 0;
     barrierHitFlash = 0;
@@ -125,7 +139,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
 
   void _initEnemyPool() {
     if (enemies.isNotEmpty) return;
-    final cap = kIsWeb ? GameConfig.webEnemyPoolSize : GameConfig.enemyPoolSize;
+    final cap = kIsWeb ? GameBudgets.webEnemies : GameBudgets.nativeEnemies;
     for (var i = 0; i < cap; i++) {
       final enemy = EnemyComponent()..poolIndex = i;
       enemies.add(enemy);
@@ -134,35 +148,12 @@ extension ArcaneGameLifecycle on ArcaneGame {
   }
 
   void _spawnDiscoveries() {
-    const specs = [
-      (
-        type: DiscoveryType.basicMagic,
-        pos: Offset(3440, 1200), // 700 px NE from center
-        name: 'Basic Magic',
-      ),
-      (
-        type: DiscoveryType.strongerSword,
-        pos: Offset(1760, 2460), // 1400 px SW from center
-        name: 'Stronger Sword',
-      ),
-      (
-        type: DiscoveryType.barrier,
-        pos: Offset(4760, 480), // ~2199 px ENE from center
-        name: 'Barrier',
-      ),
-      (
-        type: DiscoveryType.infernoBurst,
-        pos: Offset(280, 140), // ~2992 px near NW corner
-        name: 'Inferno Burst',
-      ),
-    ];
-
-    for (var i = 0; i < specs.length; i++) {
-      final s = specs[i];
+    for (var i = 0; i < discoveryDefinitions.length; i++) {
+      final definition = discoveryDefinitions[i];
       final discovery = DiscoveryComponent(
-        position: Vector2(s.pos.dx, s.pos.dy),
-        name: s.name,
-        type: s.type,
+        position: Vector2(definition.position.dx, definition.position.dy),
+        name: definition.name,
+        type: definition.type,
         index: i,
       );
       discoveries.add(discovery);
@@ -212,11 +203,13 @@ extension ArcaneGameLifecycle on ArcaneGame {
   void winRun() => _finishRun(didWin: true);
 
   Future<void> saveSettings() async {
-    final saved = await _persistence.saveSettings(
+    final next = _saveData.copyWith(
       masterVolume: masterVolume,
       touchControlsEnabled: touchControlsEnabled,
+      endlessUnlocked: endlessUnlocked,
     );
-    if (!saved) throw const GamePersistenceWriteException();
+    await _saveRepository.save(next);
+    _applySaveData(next);
   }
 
   void _finishRun({required bool didWin}) {
@@ -238,42 +231,27 @@ extension ArcaneGameLifecycle on ArcaneGame {
   Future<void> _saveScore(int runSequence) async {
     try {
       final runScore = computeRunScore(kills, elapsedSeconds, level);
-      final runKills = kills;
-      final runTimeSeconds = elapsedSeconds;
-      var changed = false;
-      if (runScore > highScore) {
-        if (!await _persistence.saveBestRecord(
-          BestRecord.highScore,
-          runScore,
-        )) {
-          throw const GamePersistenceWriteException();
-        }
-        highScore = runScore;
-        changed = true;
+      final next = _saveData.copyWith(
+        highScore: max(highScore, runScore),
+        bestKills: max(bestKills, kills),
+        bestTimeSeconds: max(bestTimeSeconds, elapsedSeconds),
+        endlessUnlocked: endlessUnlocked,
+      );
+      if (next.highScore == highScore &&
+          next.bestKills == bestKills &&
+          next.bestTimeSeconds == bestTimeSeconds &&
+          next.endlessUnlocked == _saveData.endlessUnlocked) {
+        return;
       }
-      if (runKills > bestKills) {
-        if (!await _persistence.saveBestRecord(BestRecord.kills, runKills)) {
-          throw const GamePersistenceWriteException();
-        }
-        bestKills = runKills;
-        changed = true;
-      }
-      if (runTimeSeconds > bestTimeSeconds) {
-        if (!await _persistence.saveBestRecord(
-          BestRecord.timeSeconds,
-          runTimeSeconds,
-        )) {
-          throw const GamePersistenceWriteException();
-        }
-        bestTimeSeconds = elapsedSeconds;
-        changed = true;
-      }
-      if (changed) _emitState();
+      await _saveRepository.save(next);
+      if (runSequence != _runSequence) return;
+      _applySaveData(next);
+      _emitState();
     } on PlatformException catch (error, stackTrace) {
       _reportScoreSaveFailure(error, stackTrace, runSequence);
     } on MissingPluginException catch (error, stackTrace) {
       _reportScoreSaveFailure(error, stackTrace, runSequence);
-    } on GamePersistenceWriteException catch (error, stackTrace) {
+    } on SaveWriteException catch (error, stackTrace) {
       _reportScoreSaveFailure(error, stackTrace, runSequence);
     }
   }

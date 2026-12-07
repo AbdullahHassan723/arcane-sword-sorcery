@@ -70,10 +70,7 @@ class _SettingsOverlay extends ConsumerWidget {
                     } on MissingPluginException catch (error, stackTrace) {
                       if (!context.mounted) return;
                       _showSettingsSaveFailure(context, error, stackTrace);
-                    } on GamePersistenceWriteException catch (
-                      error,
-                      stackTrace
-                    ) {
+                    } on SaveWriteException catch (error, stackTrace) {
                       if (!context.mounted) return;
                       _showSettingsSaveFailure(context, error, stackTrace);
                     }

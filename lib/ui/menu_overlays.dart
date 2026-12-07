@@ -52,13 +52,13 @@ class _MenuOverlay extends ConsumerWidget {
               ),
               const SizedBox(height: 16),
               const Text(
-                'Survive 10 rounds • Seek ancient shrines • Auto-attacks active',
+                'Survive 15 rounds • Defeat bosses • Seek ancient shrines',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Color(0xFFB4B0D8), fontSize: 14),
               ),
               const SizedBox(height: 48),
               ElevatedButton(
-                onPressed: game.startRun,
+                onPressed: () => game.startRun(),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFF4D35E),
                   foregroundColor: const Color(0xFF161627),
@@ -68,10 +68,25 @@ class _MenuOverlay extends ConsumerWidget {
                   ),
                 ),
                 child: const Text(
-                  'BEGIN RUN',
+                  'BEGIN 15-ROUND RUN',
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
                 ),
               ),
+              if (hud.endlessUnlocked) ...[
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: () => game.startRun(endless: true),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFF4D35E),
+                    side: const BorderSide(color: Color(0xFFF4D35E)),
+                    minimumSize: const Size(280, 52),
+                  ),
+                  child: const Text(
+                    'ENDLESS MODE',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               OutlinedButton(
                 onPressed: () => game.overlays.add(GameOverlays.settings),
@@ -95,11 +110,16 @@ class _MenuOverlay extends ConsumerWidget {
                   child: const Text('QUIT GAME'),
                 ),
               ],
-              const SizedBox(height: 28),
+              const SizedBox(height: 16),
               Text(
                 'High score: ${hud.highScore}  •  Best kills: ${hud.bestKills}  •  Best time: ${_formatTime(hud.bestTimeSeconds)}',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Color(0xFFCCCCDD), fontSize: 15),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'VERSION 2.0.0-alpha.1',
+                style: TextStyle(color: Color(0xFF8F8CA8), fontSize: 12),
               ),
             ],
           ),

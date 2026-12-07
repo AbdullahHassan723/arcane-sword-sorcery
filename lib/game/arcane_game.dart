@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import 'arcane_components.dart';
 import 'audio_service.dart';
+import 'budgets.dart';
 import 'game_config.dart';
 import 'game_models.dart';
 import 'game_persistence.dart';
@@ -27,13 +28,13 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   ArcaneGame({
     this.onStateChanged,
     AudioService? audioService,
-    GamePersistence? persistence,
+    SaveRepository? saveRepository,
     Random? random,
   }) : _audio =
            audioService ??
            windows_audio.createWindowsAudioService() ??
            FlameAudioService(),
-       _persistence = persistence ?? SharedPreferencesGamePersistence(),
+       _saveRepository = saveRepository ?? SharedPrefsSaveRepository(),
        _random = random ?? Random(),
        super(
          camera: CameraComponent.withFixedResolution(width: 1920, height: 1080),
@@ -44,12 +45,12 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
   final void Function(HudState state)? onStateChanged;
   final AudioService _audio;
-  final GamePersistence _persistence;
+  final SaveRepository _saveRepository;
   final Random _random;
 
   late PlayerComponent player;
   final List<EnemyComponent> enemies = [];
-  final Map<int, List<EnemyComponent>> _enemyGrid = {};
+  final Map<(int, int), List<EnemyComponent>> _enemyGrid = {};
   final List<ProjectileComponent> projectiles = [];
   final List<ProjectileComponent> _projectilePool = [];
   final List<ImpactBurstComponent> _impactBurstPool = [];
@@ -63,8 +64,8 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   Sprite? playerSprite;
   List<Sprite> playerFrames = [];
   List<Sprite> slashFrames = [];
-  final Map<EnemyType, Sprite> enemySprites = {};
-  final Map<EnemyType, List<Sprite>> enemyFrames = {};
+  final Map<String, Sprite> enemySprites = {};
+  final Map<String, List<Sprite>> enemyFrames = {};
   List<Sprite> magicBoltFrames = [];
   List<Sprite> magicImpactFrames = [];
   List<Sprite> infernoBoltFrames = [];
@@ -81,10 +82,18 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   int bestTimeSeconds = 0;
   double masterVolume = 1.0;
   bool touchControlsEnabled = _defaultTouchControls();
+  bool endlessUnlocked = false;
+  SaveData _saveData = SaveData.defaultData;
 
   // Run state
   bool running = false;
   bool won = false;
+  bool endlessMode = false;
+  int goldEarned = 0;
+  int bossesDefeated = 0;
+  final List<String> relicsHeld = [];
+  String className = GameConfig.defaultClassName;
+  String arenaName = GameConfig.defaultArenaName;
   final Vector2 joystickInput = Vector2.zero();
   int round = 1;
   int roundTimeRemaining = GameConfig.roundDurationSeconds;
@@ -97,30 +106,31 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   int pendingLevelUps = 0;
 
   // Player combat stats
-  double playerHealth = 100;
-  double playerMaxHealth = 100;
-  double moveSpeed = 320;
-  double xpPickupRadius = 192;
-  double healthRegen = 0;
-  double damageReduction = 0;
+  double playerHealth = playerBaseStats.maxHealth;
+  double playerMaxHealth = playerBaseStats.maxHealth;
+  double moveSpeed = playerBaseStats.moveSpeed;
+  double xpPickupRadius = playerBaseStats.xpPickupRadius;
+  double healthRegen = playerBaseStats.healthRegen;
+  double damageReduction = playerBaseStats.damageReduction;
+  double xpBonus = playerBaseStats.xpBonus;
 
-  double swordDamage = 10;
-  double swordCooldown = 1.0;
-  double swordReach = 96;
+  double swordDamage = playerBaseStats.sword.damage;
+  double swordCooldown = playerBaseStats.sword.cooldown;
+  double swordReach = playerBaseStats.sword.reach;
 
-  double magicDamage = 8;
-  double magicCooldown = 1.5;
-  int magicProjectiles = 1;
+  double magicDamage = playerBaseStats.magic.damage;
+  double magicCooldown = playerBaseStats.magic.cooldown;
+  int magicProjectiles = playerBaseStats.magic.projectiles;
   bool hasMagic = false;
   bool hasStrongerSword = false;
   bool hasBarrier = false;
   bool hasInferno = false;
 
-  double infernoCooldown = 2.5;
-  double infernoDamage = 18;
+  double infernoCooldown = playerBaseStats.inferno.cooldown;
+  double infernoDamage = playerBaseStats.inferno.damage;
 
-  double barrierHealth = 60;
-  double barrierMaxHealth = 60;
+  double barrierHealth = playerBaseStats.barrierHealth;
+  double barrierMaxHealth = playerBaseStats.barrierHealth;
   bool barrierBroken = false;
   double barrierRespawnTimer = 0;
   double barrierHitFlash = 0;
@@ -139,6 +149,9 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   double _elapsedAccumulator = 0;
   double _breatherRemaining = 0;
   double _roundBannerRemaining = 0;
+  double _bossEnrageRemaining = 0;
+  EnemyComponent? _currentBoss;
+  bool _bossRoundCleared = false;
   String? _discoveryBannerText;
   double _discoveryBannerTimer = 0;
 
@@ -155,11 +168,22 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
   // UI sync throttle
   double _uiSyncAccumulator = 0;
+  double _debugFrameTimeAverage = 0;
+  double _debugSyncAccumulator = 0;
   bool _upgradeModalOpen = false;
   String? persistenceError;
   int _runSequence = 0;
 
   double get breatherRemaining => _breatherRemaining;
+  EnemyComponent? get currentBoss => _currentBoss;
+  int get activeEnemySlots => enemies.fold(
+    0,
+    (slots, enemy) =>
+        slots +
+        (enemy.active ? (enemy.isBoss ? GameBudgets.bossEnemySlots : 1) : 0),
+  );
+  int get enemySlotCap =>
+      kIsWeb ? GameBudgets.webEnemies : GameBudgets.nativeEnemies;
   bool get pausedForUpgrade =>
       _upgradeModalOpen || overlays.isActive(GameOverlays.upgrade);
 
@@ -179,7 +203,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       enemy.separationSnapshot.setFrom(enemy.position);
       final cellX = (enemy.position.x / 96).floor();
       final cellY = (enemy.position.y / 96).floor();
-      final key = cellX * 40 + cellY;
+      final key = (cellX, cellY);
       var bucket = _enemyGrid[key];
       if (bucket == null) {
         bucket = <EnemyComponent>[];
@@ -200,7 +224,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
     for (var x = cellX - 1; x <= cellX + 1; x++) {
       for (var y = cellY - 1; y <= cellY + 1; y++) {
-        final bucket = _enemyGrid[x * 40 + y];
+        final bucket = _enemyGrid[(x, y)];
         if (bucket == null) continue;
         for (final neighbor in bucket) {
           if (identical(enemy, neighbor)) continue;
@@ -271,6 +295,30 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       discoveryBannerText: _discoveryBannerText,
       offeredUpgrades: List.unmodifiable(offeredUpgrades),
       upgradeLevels: Map.unmodifiable(upgradeLevels),
+      debugVisible: overlays.isActive(GameOverlays.debug),
+      fps: _debugFrameTimeAverage > 0 ? 1 / _debugFrameTimeAverage : 0,
+      activeEnemyCount: enemies.where((enemy) => enemy.active).length,
+      activeProjectileCount: projectiles
+          .where((projectile) => projectile.active)
+          .length,
+      activeGemCount: gems.where((gem) => !gem.isRemoved).length,
+      floatingTextCount: world.children
+          .query<FloatingTextComponent>()
+          .where((text) => !text.isRemoved)
+          .length,
+      isBossRound: GameConfig.isBossRound(round),
+      bossName: _currentBoss?.bossName,
+      bossHealth: _currentBoss?.health ?? 0,
+      bossMaxHealth: _currentBoss?.maxHealth ?? 0,
+      bossEnraged: _currentBoss?.bossEnraged ?? false,
+      bossEnrageRemaining: _bossEnrageRemaining,
+      endlessMode: endlessMode,
+      endlessUnlocked: endlessUnlocked,
+      goldEarned: goldEarned,
+      bossesDefeated: bossesDefeated,
+      relicsHeld: List.unmodifiable(relicsHeld),
+      className: className,
+      arenaName: arenaName,
     );
   }
 
@@ -304,16 +352,20 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       debugPrint('All audio backends unavailable; continuing without audio.');
     }
 
-    final records = await _persistence.loadBestRecords();
-    highScore = records.highScore;
-    bestKills = records.kills;
-    bestTimeSeconds = records.timeSeconds;
-    final settings = await _persistence.loadSettings(
-      defaultTouchControls: _defaultTouchControls(),
+    _applySaveData(
+      await _saveRepository.load(defaultTouchControls: _defaultTouchControls()),
     );
-    masterVolume = settings.masterVolume;
-    touchControlsEnabled = settings.touchControlsEnabled;
     _emitState();
+  }
+
+  void _applySaveData(SaveData data) {
+    _saveData = data;
+    highScore = data.highScore;
+    bestKills = data.bestKills;
+    bestTimeSeconds = data.bestTimeSeconds;
+    masterVolume = data.masterVolume;
+    touchControlsEnabled = data.touchControlsEnabled;
+    endlessUnlocked = data.endlessUnlocked;
   }
 
   @override
@@ -323,7 +375,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   }
 
   Future<void> _loadSprites() async {
-    await Future.wait([
+    final loads = <Future<void>>[
       Sprite.load('player.png').then((s) => playerSprite = s),
       _loadSheetFrames(
         'player_sheet.png',
@@ -337,29 +389,6 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
         32,
         2,
       ).then((f) => slashFrames = f),
-      Sprite.load('swarmer.png')
-          .then((s) => enemySprites[EnemyType.swarmer] = s),
-      Sprite.load('bruiser.png')
-          .then((s) => enemySprites[EnemyType.bruiser] = s),
-      Sprite.load('caster.png').then((s) => enemySprites[EnemyType.caster] = s),
-      _loadSheetFrames(
-        'swarmer_sheet.png',
-        16,
-        16,
-        2,
-      ).then((f) => enemyFrames[EnemyType.swarmer] = f),
-      _loadSheetFrames(
-        'bruiser_sheet.png',
-        20,
-        20,
-        2,
-      ).then((f) => enemyFrames[EnemyType.bruiser] = f),
-      _loadSheetFrames(
-        'caster_sheet.png',
-        16,
-        16,
-        2,
-      ).then((f) => enemyFrames[EnemyType.caster] = f),
       _loadSheetFrames(
         'magic_bolt.png',
         16,
@@ -399,7 +428,23 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       ).then((f) => floorTiles = f),
       Sprite.load('scorch_mark.png').then((s) => scorchSprite = s),
       Sprite.load('xp.png').then((s) => xpSprite = s),
-    ]);
+    ];
+    for (final definition in enemyDefinitions) {
+      loads
+        ..add(
+          Sprite.load(definition.fallbackSprite)
+              .then((sprite) => enemySprites[definition.id] = sprite),
+        )
+        ..add(
+          _loadSheetFrames(
+            definition.sheet,
+            definition.frameWidth.toDouble(),
+            definition.frameHeight.toDouble(),
+            definition.frameCount,
+          ).then((frames) => enemyFrames[definition.id] = frames),
+        );
+    }
+    await Future.wait(loads);
   }
 
   Future<List<Sprite>> _loadSheetFrames(
@@ -419,6 +464,15 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     Set<LogicalKeyboardKey> keysPressed,
   ) {
     if (event is KeyDownEvent) {
+      if (event.logicalKey == LogicalKeyboardKey.f3) {
+        if (overlays.isActive(GameOverlays.debug)) {
+          overlays.remove(GameOverlays.debug);
+        } else {
+          _showOverlay(GameOverlays.debug);
+        }
+        _emitState();
+        return KeyEventResult.handled;
+      }
       if (event.logicalKey == LogicalKeyboardKey.escape ||
           event.logicalKey == LogicalKeyboardKey.keyP) {
         if (running && !pausedForUpgrade) {
@@ -456,9 +510,23 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
   @override
   void update(double dt) {
+    if (dt > 0) {
+      _debugFrameTimeAverage = _debugFrameTimeAverage == 0
+          ? dt
+          : _debugFrameTimeAverage * 0.9 + dt * 0.1;
+    }
     if (running) _rebuildEnemyGrid();
     super.update(dt);
-    if (!running) return;
+    if (!running) {
+      if (overlays.isActive(GameOverlays.debug)) {
+        _debugSyncAccumulator += dt;
+        if (_debugSyncAccumulator >= 0.1) {
+          _debugSyncAccumulator = 0;
+          _emitState();
+        }
+      }
+      return;
+    }
 
     animClock += dt;
 
@@ -489,35 +557,45 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
         elapsedMinutes = elapsedSeconds ~/ 60;
       }
 
-      _roundAccumulator += dt;
-      if (_roundAccumulator >= GameConfig.roundDurationSeconds) {
-        _roundAccumulator -= GameConfig.roundDurationSeconds;
-        if (round >= GameConfig.maxRounds) {
-          winRun();
-          return;
+      if (GameConfig.isBossRound(round)) {
+        final boss = _currentBoss;
+        if (boss == null) {
+          _trySpawnBoss();
+        } else if (!boss.bossEnraged) {
+          _bossEnrageRemaining = max(0, _bossEnrageRemaining - dt);
+          if (_bossEnrageRemaining == 0) boss.enrage();
         }
-        round++;
-        _breatherRemaining = GameConfig.roundBreatherSeconds;
-        _roundBannerRemaining = GameConfig.roundBannerSeconds;
-        _showOverlay(GameOverlays.roundBanner);
-        playSfx(GameSfx.roundStart);
+      } else {
+        _roundAccumulator += dt;
+        if (_roundAccumulator >= GameConfig.roundDurationSeconds) {
+          _advanceRound();
+        }
       }
 
       // Enemy spawner (pauses during breather and when alive cap is reached)
-      _spawnAccumulator += dt;
-      final spawnRate =
-          GameConfig.baseSpawnRate + (round - 1) * GameConfig.spawnRatePerRound;
-      final spawnInterval = 1.0 / spawnRate;
-      var spawnedThisFrame = 0;
-      while (_spawnAccumulator >= spawnInterval &&
-          spawnedThisFrame < GameConfig.maxSpawnsPerFrame) {
-        _spawnAccumulator -= spawnInterval;
-        _trySpawnEnemy();
-        spawnedThisFrame++;
+      if (_breatherRemaining <= 0) {
+        _spawnAccumulator += dt;
+        final spawnRate =
+            (GameConfig.baseSpawnRate +
+                (round - 1) * GameConfig.spawnRatePerRound) *
+            (GameConfig.isBossRound(round)
+                ? GameConfig.bossSpawnRateMultiplier
+                : 1);
+        final spawnInterval = 1.0 / spawnRate;
+        var spawnedThisFrame = 0;
+        while (_spawnAccumulator >= spawnInterval &&
+            spawnedThisFrame < GameConfig.maxSpawnsPerFrame) {
+          _spawnAccumulator -= spawnInterval;
+          _trySpawnEnemy();
+          spawnedThisFrame++;
+        }
       }
     }
-    roundTimeRemaining = (GameConfig.roundDurationSeconds - _roundAccumulator)
-        .ceil();
+    roundTimeRemaining = GameConfig.isBossRound(round)
+        ? (_currentBoss == null
+              ? GameConfig.bossEnrageSeconds.ceil()
+              : _bossEnrageRemaining.ceil())
+        : (GameConfig.roundDurationSeconds - _roundAccumulator).ceil();
 
     playerHealth = min(playerMaxHealth, playerHealth + healthRegen * dt);
 
@@ -538,6 +616,58 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       _uiSyncAccumulator = 0;
       _emitState();
     }
+  }
+
+  void _trySpawnBoss() {
+    if (_currentBoss != null || _bossRoundCleared) return;
+    if (activeEnemySlots + GameBudgets.bossEnemySlots > enemySlotCap) return;
+    EnemyComponent? available;
+    for (final enemy in enemies) {
+      if (!enemy.active) {
+        available = enemy;
+        break;
+      }
+    }
+    if (available == null) return;
+
+    final definition = bossDefinitionForRound(round);
+    available.activate(
+      id: definition.enemyId,
+      bossDefinition: definition,
+      spawnPosition: _randomPositionAroundPlayer(),
+      round: round,
+    );
+    _currentBoss = available;
+    _bossEnrageRemaining = GameConfig.bossEnrageSeconds;
+  }
+
+  void bossDefeated(EnemyComponent boss) {
+    if (!identical(_currentBoss, boss)) return;
+    _currentBoss = null;
+    _bossRoundCleared = true;
+    bossesDefeated++;
+    if (!endlessMode && round == GameConfig.maxRounds) {
+      endlessUnlocked = true;
+      winRun();
+      return;
+    }
+    _advanceRound();
+  }
+
+  void _advanceRound() {
+    round++;
+    _roundAccumulator = 0;
+    _spawnAccumulator = 0;
+    _breatherRemaining = GameConfig.nextRoundBreather(_random);
+    _roundBannerRemaining = GameConfig.roundBannerSeconds;
+    _bossRoundCleared = false;
+    _bossEnrageRemaining = 0;
+    roundTimeRemaining = GameConfig.isBossRound(round)
+        ? GameConfig.bossEnrageSeconds.ceil()
+        : GameConfig.roundDurationSeconds;
+    _showOverlay(GameOverlays.roundBanner);
+    playSfx(GameSfx.roundStart);
+    _emitState();
   }
 
   void _updateCamera(double dt) {

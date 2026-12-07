@@ -2,23 +2,48 @@ import 'dart:math';
 
 import 'package:flame/components.dart';
 
+import 'data/definitions.dart';
 import 'game_config.dart';
 
-/// Enemy archetypes available in V1.
-enum EnemyType { swarmer, bruiser, caster }
-
-/// Chooses an enemy type for a spawn using a [roll] from 0.0 to 1.0.
-EnemyType enemyTypeForSpawn(int round, double roll) {
-  if (round <= 2) return EnemyType.swarmer;
-  if (round <= 4) {
-    return roll < 0.75 ? EnemyType.swarmer : EnemyType.bruiser;
-  }
-  if (roll < 0.6) return EnemyType.swarmer;
-  return roll < 0.8 ? EnemyType.bruiser : EnemyType.caster;
-}
-
-/// Discoverable shrines/powers placed around the arena.
-enum DiscoveryType { basicMagic, strongerSword, barrier, infernoBurst }
+export 'data/definitions.dart'
+    show
+        BossDef,
+        AchievementCondition,
+        AchievementDef,
+        ArenaDef,
+        DiscoveryDef,
+        DiscoveryType,
+        EnemyBehavior,
+        EnemyDef,
+        EnemyType,
+        PlayerClassDef,
+        PlayerBaseStats,
+        PlayerTraitDef,
+        PlayerTraitEffect,
+        RelicDef,
+        RelicEffect,
+        RelicRarity,
+        SpriteSizeTier,
+        SpawnTable,
+        Upgrade,
+        UpgradeEffect,
+        WeaponDef,
+        achievementDefinitions,
+        arenaDefinitions,
+        bossDefinitions,
+        bossDefinitionForRound,
+        discoveryDefinitions,
+        enemyDefinitions,
+        enemyDefinitionsById,
+        enemyIdForSpawn,
+        playerClassDefinitions,
+        enemyTypeForSpawn,
+        playerBaseStats,
+        relicDefinitions,
+        spawnTable,
+        upgradePool,
+        weaponDefinitions,
+        validateGameDefinitions;
 
 /// Identifiers for Flame widget overlays.
 abstract final class GameOverlays {
@@ -29,33 +54,8 @@ abstract final class GameOverlays {
   static const gameOver = 'gameOver';
   static const settings = 'settings';
   static const roundBanner = 'roundBanner';
+  static const debug = 'debug';
 }
-
-/// Level-up upgrade definition.
-class Upgrade {
-  const Upgrade(this.id, this.name, this.description, this.maxLevel);
-
-  final String id;
-  final String name;
-  final String description;
-  final int maxLevel;
-}
-
-/// Complete V1 pool of 12 upgrades.
-const upgradePool = <Upgrade>[
-  Upgrade('keen', 'Keen Edge', '+20% sword damage', 5),
-  Upgrade('swift', 'Swift Strikes', '-10% sword cooldown', 5),
-  Upgrade('reach', 'Long Reach', '+15% sword reach', 3),
-  Upgrade('arcane', 'Arcane Power', '+20% magic damage', 5),
-  Upgrade('quick', 'Quick Cast', '-10% magic cooldown', 5),
-  Upgrade('twin', 'Twin Bolt', '+1 magic projectile', 3),
-  Upgrade('vitality', 'Vitality', '+20 max health and heal 20', 5),
-  Upgrade('fleet', 'Fleet Foot', '+8% move speed', 4),
-  Upgrade('recovery', 'Recovery', '+0.5 health per second', 3),
-  Upgrade('iron', 'Iron Skin', '-5% damage taken', 4),
-  Upgrade('magnet', 'Magnet', '+25% XP pickup radius', 4),
-  Upgrade('scholar', 'Scholar', '+10% XP gained', 3),
-];
 
 /// Immutable snapshot of game state shared with Flutter UI overlays via Riverpod.
 class HudState {
@@ -89,6 +89,25 @@ class HudState {
     this.discoveryBannerText,
     this.offeredUpgrades = const [],
     this.upgradeLevels = const {},
+    this.debugVisible = false,
+    this.fps = 0,
+    this.activeEnemyCount = 0,
+    this.activeProjectileCount = 0,
+    this.activeGemCount = 0,
+    this.floatingTextCount = 0,
+    this.isBossRound = false,
+    this.bossName,
+    this.bossHealth = 0,
+    this.bossMaxHealth = 0,
+    this.bossEnraged = false,
+    this.bossEnrageRemaining = 0,
+    this.endlessMode = false,
+    this.endlessUnlocked = false,
+    this.goldEarned = 0,
+    this.bossesDefeated = 0,
+    this.relicsHeld = const [],
+    this.className = GameConfig.defaultClassName,
+    this.arenaName = GameConfig.defaultArenaName,
   });
 
   final bool running;
@@ -120,6 +139,25 @@ class HudState {
   final String? discoveryBannerText;
   final List<Upgrade> offeredUpgrades;
   final Map<String, int> upgradeLevels;
+  final bool debugVisible;
+  final double fps;
+  final int activeEnemyCount;
+  final int activeProjectileCount;
+  final int activeGemCount;
+  final int floatingTextCount;
+  final bool isBossRound;
+  final String? bossName;
+  final double bossHealth;
+  final double bossMaxHealth;
+  final bool bossEnraged;
+  final double bossEnrageRemaining;
+  final bool endlessMode;
+  final bool endlessUnlocked;
+  final int goldEarned;
+  final int bossesDefeated;
+  final List<String> relicsHeld;
+  final String className;
+  final String arenaName;
 
   int get runScore => computeRunScore(kills, elapsedSeconds, level);
   int get elapsedMinutes => elapsedSeconds ~/ 60;

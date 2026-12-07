@@ -10,7 +10,7 @@ extension ArcaneGameEffects on ArcaneGame {
     bool isDamageNumber = false,
   }) {
     _damageTexts.removeWhere((floatingText) => floatingText.isRemoved);
-    if (isDamageNumber && _damageTexts.length >= 40) {
+    if (isDamageNumber && _damageTexts.length >= GameBudgets.damageNumbers) {
       _damageTexts.removeAt(0).removeFromParent();
     }
 
@@ -27,10 +27,14 @@ extension ArcaneGameEffects on ArcaneGame {
   }
 
   void spawnXpGem(Vector2 position, int value) {
+    gems.removeWhere((gem) => gem.isRemoved);
     final gem = XpGemComponent(position: position, value: value);
     gems.add(gem);
     world.add(gem);
-    if (gems.length > 300) _mergeNearbyXpGems();
+    if (gems.length > GameBudgets.xpGemMergeThreshold) {
+      _mergeNearbyXpGems();
+      _mergeOverflowXpGems();
+    }
   }
 
   ProjectileComponent spawnProjectile({
@@ -40,15 +44,34 @@ extension ArcaneGameEffects on ArcaneGame {
     Vector2? target,
     double damage = 0,
   }) {
+    final projectile = trySpawnProjectile(
+      type: type,
+      start: start,
+      direction: direction,
+      target: target,
+      damage: damage,
+    );
+    if (projectile == null) throw const ProjectileCapacityException();
+    return projectile;
+  }
+
+  ProjectileComponent? trySpawnProjectile({
+    required ProjectileType type,
+    required Vector2 start,
+    required Vector2 direction,
+    Vector2? target,
+    double damage = 0,
+  }) {
     ProjectileComponent? projectile;
     for (final pooled in _projectilePool) {
-      if (!pooled.active && pooled.type == type) {
+      if (!pooled.active) {
         projectile = pooled;
         break;
       }
     }
 
     if (projectile == null) {
+      if (_projectilePool.length >= GameBudgets.projectiles) return null;
       projectile = switch (type) {
         ProjectileType.magic => ProjectileComponent.magic(
           start: Vector2.zero(),
@@ -70,6 +93,7 @@ extension ArcaneGameEffects on ArcaneGame {
     }
 
     projectile.activate(
+      type: type,
       start: start,
       direction: direction,
       target: target,
@@ -180,6 +204,29 @@ extension ArcaneGameEffects on ArcaneGame {
     gems.length = writeIndex;
   }
 
+  void _mergeOverflowXpGems() {
+    while (gems.length > GameBudgets.maxXpGems) {
+      final overflow = gems.removeLast();
+      XpGemComponent? nearest;
+      var nearestDistance = double.infinity;
+      for (final candidate in gems) {
+        final distance = candidate.position.distanceToSquared(
+          overflow.position,
+        );
+        if (distance < nearestDistance) {
+          nearest = candidate;
+          nearestDistance = distance;
+        }
+      }
+      if (nearest == null) {
+        gems.add(overflow);
+        return;
+      }
+      nearest.merge(overflow);
+      overflow.removeFromParent();
+    }
+  }
+
   void damageBarrier(double amount) {
     if (!hasBarrier || barrierBroken) return;
     barrierHealth -= amount;
@@ -192,4 +239,8 @@ extension ArcaneGameEffects on ArcaneGame {
       playSfx(GameSfx.barrierShatter);
     }
   }
+}
+
+final class ProjectileCapacityException implements Exception {
+  const ProjectileCapacityException();
 }

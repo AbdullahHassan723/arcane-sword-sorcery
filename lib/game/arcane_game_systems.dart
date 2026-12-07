@@ -1,7 +1,33 @@
 part of 'arcane_game.dart';
 
+typedef _UpgradeEffectHandler = void Function(ArcaneGame game, double value);
+
+final Map<UpgradeEffect, _UpgradeEffectHandler> _upgradeEffectHandlers = {
+  UpgradeEffect.swordDamage: (game, value) => game.swordDamage *= value,
+  UpgradeEffect.swordCooldown: (game, value) => game.swordCooldown *= value,
+  UpgradeEffect.swordReach: (game, value) => game.swordReach *= value,
+  UpgradeEffect.magicDamage: (game, value) => game.magicDamage *= value,
+  UpgradeEffect.magicCooldown: (game, value) => game.magicCooldown *= value,
+  UpgradeEffect.magicProjectiles: (game, value) =>
+      game.magicProjectiles += value.toInt(),
+  UpgradeEffect.vitality: (game, value) {
+    game.playerMaxHealth += value;
+    game.playerHealth = min(game.playerMaxHealth, game.playerHealth + value);
+  },
+  UpgradeEffect.moveSpeed: (game, value) => game.moveSpeed *= value,
+  UpgradeEffect.healthRegen: (game, value) => game.healthRegen += value,
+  UpgradeEffect.damageReduction: (game, value) =>
+      game.damageReduction = min(0.75, game.damageReduction + value),
+  UpgradeEffect.pickupRadius: (game, value) => game.xpPickupRadius *= value,
+  UpgradeEffect.xpBonus: (game, value) => game.xpBonus += value,
+};
+
 extension ArcaneGameSystems on ArcaneGame {
   void _trySpawnEnemy() {
+    final reservedBossSlots = _currentBoss == null
+        ? GameBudgets.bossEnemySlots
+        : 0;
+    if (activeEnemySlots >= enemySlotCap - reservedBossSlots) return;
     EnemyComponent? slot;
     for (final enemy in enemies) {
       if (!enemy.active) {
@@ -12,10 +38,10 @@ extension ArcaneGameSystems on ArcaneGame {
     if (slot == null) return; // Cap reached; do not queue skipped spawns.
 
     final roll = _random.nextDouble();
-    final type = enemyTypeForSpawn(round, roll);
+    final id = enemyIdForSpawn(round, roll);
 
     final position = _randomPositionAroundPlayer();
-    slot.activate(type: type, spawnPosition: position, round: round);
+    slot.activate(id: id, spawnPosition: position, round: round);
   }
 
   Vector2 _randomPositionAroundPlayer() {
@@ -89,7 +115,7 @@ extension ArcaneGameSystems on ArcaneGame {
     playSfx(GameSfx.magicCast);
     for (final angle in launchAngles) {
       final direction = Vector2(cos(angle), sin(angle));
-      spawnProjectile(
+      trySpawnProjectile(
         type: ProjectileType.magic,
         start: player.position + direction * 24,
         direction: direction,
@@ -160,7 +186,7 @@ extension ArcaneGameSystems on ArcaneGame {
     if (target == null) return;
     final angle = angleBetween(player.position, target.position);
     final direction = Vector2(cos(angle), sin(angle));
-    spawnProjectile(
+    trySpawnProjectile(
       type: ProjectileType.inferno,
       start: player.position + direction * 30,
       direction: direction,
@@ -240,8 +266,7 @@ extension ArcaneGameSystems on ArcaneGame {
         distance = gem.position.distanceTo(player.position);
       }
       if (distance <= 42) {
-        final gained = (gem.value * (1 + (upgradeLevels['scholar'] ?? 0) * 0.1))
-            .round();
+        final gained = (gem.value * (1 + xpBonus)).round();
         addXp(gained);
         playSfx(GameSfx.xpPickup);
         gem.removeFromParent();
@@ -272,9 +297,9 @@ extension ArcaneGameSystems on ArcaneGame {
     final available = upgradePool.where((upgrade) {
       final current = upgradeLevels[upgrade.id] ?? 0;
       if (current >= upgrade.maxLevel) return false;
-      if (upgrade.id == 'arcane' ||
-          upgrade.id == 'quick' ||
-          upgrade.id == 'twin') {
+      if (upgrade.effect == UpgradeEffect.magicDamage ||
+          upgrade.effect == UpgradeEffect.magicCooldown ||
+          upgrade.effect == UpgradeEffect.magicProjectiles) {
         return hasMagic;
       }
       return true;
@@ -303,33 +328,11 @@ extension ArcaneGameSystems on ArcaneGame {
 
   void chooseUpgrade(Upgrade upgrade) {
     upgradeLevels[upgrade.id] = (upgradeLevels[upgrade.id] ?? 0) + 1;
-    switch (upgrade.id) {
-      case 'keen':
-        swordDamage *= 1.2;
-      case 'swift':
-        swordCooldown *= 0.9;
-      case 'reach':
-        swordReach *= 1.15;
-      case 'arcane':
-        magicDamage *= 1.2;
-      case 'quick':
-        magicCooldown *= 0.9;
-      case 'twin':
-        magicProjectiles++;
-      case 'vitality':
-        playerMaxHealth += 20;
-        playerHealth = min(playerMaxHealth, playerHealth + 20);
-      case 'fleet':
-        moveSpeed *= 1.08;
-      case 'recovery':
-        healthRegen += 0.5;
-      case 'iron':
-        damageReduction = min(0.75, damageReduction + 0.05);
-      case 'magnet':
-        xpPickupRadius *= 1.25;
-      case 'scholar':
-        break;
+    final handler = _upgradeEffectHandlers[upgrade.effect];
+    if (handler == null) {
+      throw StateError('No handler for upgrade effect ${upgrade.effect}.');
     }
+    handler(this, upgrade.value);
 
     pendingLevelUps = max(0, pendingLevelUps - 1);
     _upgradeModalOpen = false;

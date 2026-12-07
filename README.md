@@ -1,26 +1,43 @@
 # Arcane Sword & Sorcery
 
-A pixel-art arena survival game built with Flutter and Flame. Survive ten
-increasingly difficult rounds, find four ancient shrines, collect XP, and
-choose upgrades to build a stronger hero.
+A pixel-art arena survival game built with Flutter and Flame. Survive 15
+increasingly difficult rounds, defeat bosses, find ancient shrines, collect XP,
+and choose upgrades to build a stronger hero.
 
 ## Play
 
 - Move with **WASD** or the **arrow keys**. Touch devices can use the on-screen
   joystick, which can also be enabled in Settings.
 - The sword attacks automatically when enemies are in range.
+- Ranged casters keep a data-defined 448–512 game-pixel standoff and fire
+  within 640 pixels.
 - Explore the arena to discover basic magic, a stronger sword, a barrier, and
   an inferno burst.
 - Collect enemy XP drops to level up and select one of up to three upgrades.
+- Standard rounds last about 75 seconds, with a 3–5 second breather between
+  rounds. Bosses appear on rounds 5, 10, and 15; defeating the round-15 boss
+  unlocks endless mode, where bosses return every five rounds.
+- Boss rounds continue until the boss is defeated. After 120 seconds the boss
+  enrages and deals 50% more damage; normal enemy spawning is reduced by half
+  while the boss is active.
 - Press **Esc** or **P** to pause. Runs pause automatically when the app loses
   focus.
-- A run ends when health reaches zero or after completing round ten. Best
-  score, kills, and survival time are saved locally on the device.
+- Press **F3** to toggle the live FPS and entity-count diagnostics.
+- A run ends when health reaches zero; standard-mode victory requires defeating
+  the round-15 boss. Best score, kills, survival time, and the endless-mode
+  unlock are saved locally on the device. Existing V1 scores and settings
+  migrate automatically into the versioned V2 save.
 
 ## Development
 
 Requirements: Flutter stable, Dart SDK `^3.14.2`, and platform build tools for
 the target you are building.
+
+Current content data and typed schemas live in
+[`lib/game/data/definitions.dart`](lib/game/data/definitions.dart). The V1
+catalogs are populated; relic, class, arena, and achievement catalogs remain
+empty until their feature phases. Definition validation and the documented
+4× sprite-size tiers are covered by the test suite.
 
 ```sh
 flutter pub get

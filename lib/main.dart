@@ -16,6 +16,7 @@ part 'ui/menu_overlays.dart';
 part 'ui/hud_overlay.dart';
 part 'ui/settings_overlay.dart';
 part 'ui/run_overlays.dart';
+part 'ui/debug_overlay.dart';
 
 void main() {
   runApp(const ArcaneApp());
@@ -61,6 +62,7 @@ class _GameShell extends ConsumerWidget {
           GameOverlays.gameOver: (_, _) => const _GameOverOverlay(),
           GameOverlays.settings: (_, _) => const _SettingsOverlay(),
           GameOverlays.roundBanner: (_, _) => const _RoundBanner(),
+          GameOverlays.debug: (_, _) => const _DebugOverlay(),
         },
         initialActiveOverlays: const [GameOverlays.menu],
       ),

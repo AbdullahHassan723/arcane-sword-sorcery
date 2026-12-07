@@ -75,7 +75,9 @@ class _HudOverlay extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'ROUND ${hud.round}/${GameConfig.maxRounds}',
+                hud.endlessMode
+                    ? 'ROUND ${hud.round} • ENDLESS'
+                    : 'ROUND ${hud.round}/${GameConfig.maxRounds}',
                 style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w900,
@@ -168,6 +170,13 @@ class _HudOverlay extends ConsumerWidget {
                     ),
                   ),
                 ),
+              if (hud.isBossRound)
+                Positioned(
+                  top: isWide ? 118 : 252,
+                  left: 18,
+                  right: 18,
+                  child: _BossStatus(hud: hud),
+                ),
               Positioned(
                 right: 18,
                 bottom: 18,
@@ -187,6 +196,64 @@ class _HudOverlay extends ConsumerWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _BossStatus extends StatelessWidget {
+  const _BossStatus({required this.hud});
+
+  final HudState hud;
+
+  @override
+  Widget build(BuildContext context) {
+    final healthPercent = hud.bossMaxHealth > 0
+        ? (hud.bossHealth / hud.bossMaxHealth).clamp(0.0, 1.0)
+        : 0.0;
+    final label =
+        hud.bossName ??
+        (hud.bossEnrageRemaining > 0 ? 'BOSS APPROACHING' : 'BOSS ROUND');
+    final status = hud.bossEnraged
+        ? 'ENRAGED'
+        : hud.bossName == null
+        ? 'AWAITING BOSS'
+        : 'ENRAGES IN ${hud.bossEnrageRemaining.ceil()}s';
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.clamp(0.0, 420.0);
+        return Center(
+          child: SizedBox(
+            width: width,
+            child: Column(
+              children: [
+                Text(
+                  '$label  •  $status',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Color(0xFFFF9E91),
+                    fontWeight: FontWeight.w900,
+                    shadows: [Shadow(blurRadius: 4, color: Colors.black)],
+                  ),
+                ),
+                if (hud.bossName != null) ...[
+                  const SizedBox(height: 4),
+                  _Bar(
+                    width: width,
+                    height: 18,
+                    value: healthPercent,
+                    color: hud.bossEnraged
+                        ? const Color(0xFFFF3B30)
+                        : const Color(0xFFB13A52),
+                    label:
+                        '${hud.bossHealth.ceil()} / ${hud.bossMaxHealth.ceil()}',
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

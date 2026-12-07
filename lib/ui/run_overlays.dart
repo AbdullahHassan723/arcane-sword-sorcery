@@ -20,7 +20,9 @@ class _RoundBanner extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'ROUND ${hud.round}',
+                hud.isBossRound
+                    ? 'BOSS ROUND ${hud.round}'
+                    : 'ROUND ${hud.round}',
                 style: const TextStyle(
                   color: Color(0xFFF4D35E),
                   fontSize: 44,
@@ -29,14 +31,20 @@ class _RoundBanner extends ConsumerWidget {
                 ),
               ),
               if (hud.breatherRemaining > 0)
-                const Text(
-                  'BREATHER — NEW WAVE INCOMING',
-                  style: TextStyle(letterSpacing: 3, fontSize: 14),
+                Text(
+                  hud.isBossRound
+                      ? 'BREATHER — ${hud.bossName ?? 'BOSS'} APPROACHES'
+                      : 'BREATHER — NEW WAVE INCOMING',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(letterSpacing: 3, fontSize: 14),
                 )
               else
-                const Text(
-                  'HOLD THE ARENA',
-                  style: TextStyle(letterSpacing: 4, fontSize: 14),
+                Text(
+                  hud.isBossRound
+                      ? 'DEFEAT ${hud.bossName ?? 'THE BOSS'}'
+                      : 'HOLD THE ARENA',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(letterSpacing: 4, fontSize: 14),
                 ),
             ],
           ),
@@ -312,6 +320,18 @@ class _GameOverOverlay extends ConsumerWidget {
               'Time ${_formatTime(hud.elapsedSeconds)}  •  Kills ${hud.kills}  •  Level ${hud.level}',
               style: const TextStyle(fontSize: 18),
             ),
+            const SizedBox(height: 8),
+            Text(
+              'Gold ${hud.goldEarned}  •  Bosses ${hud.bossesDefeated}  •  '
+              'Class ${hud.className}  •  Arena ${hud.arenaName}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, color: Color(0xFFCCCCDD)),
+            ),
+            Text(
+              'Relics: ${hud.relicsHeld.isEmpty ? 'None' : hud.relicsHeld.join(', ')}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, color: Color(0xFFCCCCDD)),
+            ),
             const SizedBox(height: 12),
             Text(
               'Best: ${hud.highScore} pts • ${hud.bestKills} kills • ${_formatTime(hud.bestTimeSeconds)}',
@@ -327,7 +347,7 @@ class _GameOverOverlay extends ConsumerWidget {
             ],
             const SizedBox(height: 32),
             ElevatedButton(
-              onPressed: game.startRun,
+              onPressed: () => game.startRun(),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFFF4D35E),
                 foregroundColor: const Color(0xFF161627),
