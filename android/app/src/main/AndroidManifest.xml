@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="arcane_sword_sorcery"
+        android:label="Arcane Sword &amp; Sorcery"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

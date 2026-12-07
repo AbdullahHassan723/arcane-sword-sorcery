@@ -2,21 +2,48 @@ import 'dart:math';
 
 import 'package:flame/components.dart';
 
-/// Enemy archetypes available in V1.
-enum EnemyType { swarmer, bruiser, caster }
+import 'data/definitions.dart';
+import 'game_config.dart';
 
-/// Chooses an enemy type for a spawn using a [roll] from 0.0 to 1.0.
-EnemyType enemyTypeForSpawn(int round, double roll) {
-  if (round <= 2) return EnemyType.swarmer;
-  if (round <= 4) {
-    return roll < 0.75 ? EnemyType.swarmer : EnemyType.bruiser;
-  }
-  if (roll < 0.6) return EnemyType.swarmer;
-  return roll < 0.8 ? EnemyType.bruiser : EnemyType.caster;
-}
-
-/// Discoverable shrines/powers placed around the arena.
-enum DiscoveryType { basicMagic, strongerSword, barrier, infernoBurst }
+export 'data/definitions.dart'
+    show
+        BossDef,
+        AchievementCondition,
+        AchievementDef,
+        ArenaDef,
+        DiscoveryDef,
+        DiscoveryType,
+        EnemyBehavior,
+        EnemyDef,
+        EnemyType,
+        PlayerClassDef,
+        PlayerBaseStats,
+        PlayerTraitDef,
+        PlayerTraitEffect,
+        RelicDef,
+        RelicEffect,
+        RelicRarity,
+        SpriteSizeTier,
+        SpawnTable,
+        Upgrade,
+        UpgradeEffect,
+        WeaponDef,
+        achievementDefinitions,
+        arenaDefinitions,
+        bossDefinitions,
+        bossDefinitionForRound,
+        discoveryDefinitions,
+        enemyDefinitions,
+        enemyDefinitionsById,
+        enemyIdForSpawn,
+        playerClassDefinitions,
+        enemyTypeForSpawn,
+        playerBaseStats,
+        relicDefinitions,
+        spawnTable,
+        upgradePool,
+        weaponDefinitions,
+        validateGameDefinitions;
 
 /// Identifiers for Flame widget overlays.
 abstract final class GameOverlays {
@@ -27,33 +54,8 @@ abstract final class GameOverlays {
   static const gameOver = 'gameOver';
   static const settings = 'settings';
   static const roundBanner = 'roundBanner';
+  static const debug = 'debug';
 }
-
-/// Level-up upgrade definition.
-class Upgrade {
-  const Upgrade(this.id, this.name, this.description, this.maxLevel);
-
-  final String id;
-  final String name;
-  final String description;
-  final int maxLevel;
-}
-
-/// Complete V1 pool of 12 upgrades.
-const upgradePool = <Upgrade>[
-  Upgrade('keen', 'Keen Edge', '+20% sword damage', 5),
-  Upgrade('swift', 'Swift Strikes', '-10% sword cooldown', 5),
-  Upgrade('reach', 'Long Reach', '+15% sword reach', 3),
-  Upgrade('arcane', 'Arcane Power', '+20% magic damage', 5),
-  Upgrade('quick', 'Quick Cast', '-10% magic cooldown', 5),
-  Upgrade('twin', 'Twin Bolt', '+1 magic projectile', 3),
-  Upgrade('vitality', 'Vitality', '+20 max health and heal 20', 5),
-  Upgrade('fleet', 'Fleet Foot', '+8% move speed', 4),
-  Upgrade('recovery', 'Recovery', '+0.5 health per second', 3),
-  Upgrade('iron', 'Iron Skin', '-5% damage taken', 4),
-  Upgrade('magnet', 'Magnet', '+25% XP pickup radius', 4),
-  Upgrade('scholar', 'Scholar', '+10% XP gained', 3),
-];
 
 /// Immutable snapshot of game state shared with Flutter UI overlays via Riverpod.
 class HudState {
@@ -67,12 +69,12 @@ class HudState {
     this.masterVolume = 1.0,
     this.touchControlsEnabled = false,
     this.round = 1,
-    this.roundTimeRemaining = 75,
+    this.roundTimeRemaining = GameConfig.roundDurationSeconds,
     this.elapsedSeconds = 0,
     this.kills = 0,
     this.level = 1,
     this.xp = 0,
-    this.xpForNextLevel = 10,
+    this.xpForNextLevel = GameConfig.initialXpRequirement,
     this.playerHealth = 100,
     this.playerMaxHealth = 100,
     this.hasMagic = false,
@@ -87,6 +89,25 @@ class HudState {
     this.discoveryBannerText,
     this.offeredUpgrades = const [],
     this.upgradeLevels = const {},
+    this.debugVisible = false,
+    this.fps = 0,
+    this.activeEnemyCount = 0,
+    this.activeProjectileCount = 0,
+    this.activeGemCount = 0,
+    this.floatingTextCount = 0,
+    this.isBossRound = false,
+    this.bossName,
+    this.bossHealth = 0,
+    this.bossMaxHealth = 0,
+    this.bossEnraged = false,
+    this.bossEnrageRemaining = 0,
+    this.endlessMode = false,
+    this.endlessUnlocked = false,
+    this.goldEarned = 0,
+    this.bossesDefeated = 0,
+    this.relicsHeld = const [],
+    this.className = GameConfig.defaultClassName,
+    this.arenaName = GameConfig.defaultArenaName,
   });
 
   final bool running;
@@ -118,6 +139,25 @@ class HudState {
   final String? discoveryBannerText;
   final List<Upgrade> offeredUpgrades;
   final Map<String, int> upgradeLevels;
+  final bool debugVisible;
+  final double fps;
+  final int activeEnemyCount;
+  final int activeProjectileCount;
+  final int activeGemCount;
+  final int floatingTextCount;
+  final bool isBossRound;
+  final String? bossName;
+  final double bossHealth;
+  final double bossMaxHealth;
+  final bool bossEnraged;
+  final double bossEnrageRemaining;
+  final bool endlessMode;
+  final bool endlessUnlocked;
+  final int goldEarned;
+  final int bossesDefeated;
+  final List<String> relicsHeld;
+  final String className;
+  final String arenaName;
 
   int get runScore => computeRunScore(kills, elapsedSeconds, level);
   int get elapsedMinutes => elapsedSeconds ~/ 60;
@@ -130,27 +170,31 @@ double angleBetween(Vector2 from, Vector2 to) {
 
 /// Computes run score combining kills, survival time, and level reached.
 int computeRunScore(int kills, int elapsedSeconds, int level) {
-  return kills * 10 + elapsedSeconds + max(0, level - 1) * 25;
+  return kills * GameConfig.scorePerKill +
+      elapsedSeconds +
+      max(0, level - 1) * GameConfig.scorePerLevel;
 }
 
 /// Computes XP required for the next level (+25% rounded up).
 int xpRequiredForNextLevel(int currentRequirement) {
-  return (currentRequirement * 1.25).ceil();
+  return (currentRequirement * GameConfig.xpRequirementGrowth).ceil();
 }
 
 /// Computes round health multiplier (+15% per round after round 1).
 double roundHealthMultiplier(int round) {
-  return 1.0 + 0.15 * max(0, round - 1);
+  return 1.0 + GameConfig.enemyHealthGrowthPerRound * max(0, round - 1);
 }
 
 /// Computes round damage multiplier (+8% per round after round 1).
 double roundDamageMultiplier(int round) {
-  return 1.0 + 0.08 * max(0, round - 1);
+  return 1.0 + GameConfig.enemyDamageGrowthPerRound * max(0, round - 1);
 }
 
 /// Computes distance multiplier (+10% per 1000 px from center).
 double distanceScaleMultiplier(double distanceFromCenter) {
-  return 1.0 + (max(0.0, distanceFromCenter) / 1000.0) * 0.1;
+  return 1.0 +
+      (max(0.0, distanceFromCenter) / 1000.0) *
+          GameConfig.enemyDistanceGrowthPer1000;
 }
 
 /// Computes Twin Bolt launch angles.

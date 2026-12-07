@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 
 import 'arcane_game.dart';
 import 'audio_service.dart';
+import 'budgets.dart';
+import 'game_config.dart';
 import 'game_models.dart';
 
 final Paint _pixelPaint = Paint()
@@ -190,7 +192,10 @@ class FloatingTextComponent extends PositionComponent
     if (alpha <= 0) return;
     _paragraph ??= _buildParagraph();
     _fadePaint.color = Color.fromARGB((alpha * 255).round(), 255, 255, 255);
-    canvas.saveLayer(null, _fadePaint);
+    canvas.saveLayer(
+      Rect.fromLTWH(-120, -14, 240, _paragraph!.height),
+      _fadePaint,
+    );
     canvas.drawParagraph(_paragraph!, const Offset(-120, -14));
     canvas.restore();
   }
@@ -562,7 +567,11 @@ class EnemyComponent extends PositionComponent
     : super(position: Vector2.zero(), anchor: Anchor.center, priority: 8);
 
   bool active = false;
-  EnemyType type = EnemyType.swarmer;
+  bool isBoss = false;
+  bool bossEnraged = false;
+  String? bossName;
+  BossDef? bossDefinition;
+  String id = 'swarmer';
   double maxHealth = 15;
   double health = 15;
   double damage = 5;
@@ -584,11 +593,22 @@ class EnemyComponent extends PositionComponent
 
   /// Reinitializes this pooled enemy for a new spawn.
   void activate({
-    required EnemyType type,
+    String? id,
+    EnemyType? type,
+    BossDef? bossDefinition,
     required Vector2 spawnPosition,
     required int round,
   }) {
-    this.type = type;
+    final selectedId = id ?? type?.name;
+    final definition = enemyDefinitionsById[selectedId];
+    if (definition == null) {
+      throw ArgumentError.value(selectedId, 'id', 'Unknown enemy definition.');
+    }
+    this.id = selectedId!;
+    this.bossDefinition = bossDefinition;
+    isBoss = bossDefinition != null;
+    bossEnraged = false;
+    bossName = bossDefinition?.name;
     position.setFrom(spawnPosition);
     active = true;
     touchTimer = 0;
@@ -597,30 +617,11 @@ class EnemyComponent extends PositionComponent
     animTime = 0;
     facingRight = true;
 
-    switch (type) {
-      case EnemyType.swarmer:
-        maxHealth = 15;
-        damage = 5;
-        moveSpeed = 240;
-        xpValue = 1;
-        hitRadius = 22;
-        size.setValues(64, 64);
-      case EnemyType.bruiser:
-        maxHealth = 80;
-        damage = 15;
-        moveSpeed = 140;
-        xpValue = 5;
-        hitRadius = 28;
-        size.setValues(80, 80);
-      case EnemyType.caster:
-        maxHealth = 30;
-        damage = 10;
-        moveSpeed = 160;
-        xpValue = 3;
-        hitRadius = 24;
-        size.setValues(64, 64);
-    }
-
+    maxHealth = definition.health;
+    damage = definition.damage;
+    moveSpeed = definition.speed;
+    xpValue = definition.xp;
+    hitRadius = definition.hitRadius;
     final roundHp = roundHealthMultiplier(round);
     final roundDmg = roundDamageMultiplier(round);
     final distFromCenter = position.distanceTo(
@@ -629,7 +630,23 @@ class EnemyComponent extends PositionComponent
     final distScale = distanceScaleMultiplier(distFromCenter);
     maxHealth *= roundHp * distScale;
     damage *= roundDmg * distScale;
+    if (bossDefinition case final boss?) {
+      maxHealth *= boss.healthMultiplier;
+      damage *= boss.damageMultiplier;
+      hitRadius *= boss.hitRadiusMultiplier;
+    }
     health = maxHealth;
+    final sizeMultiplier = bossDefinition?.spriteScale ?? 1;
+    size.setValues(
+      definition.frameWidth * GameConfig.spriteScale * sizeMultiplier,
+      definition.frameHeight * GameConfig.spriteScale * sizeMultiplier,
+    );
+  }
+
+  void enrage() {
+    if (!isBoss || bossEnraged) return;
+    damage *= GameConfig.bossDamageMultiplier;
+    bossEnraged = true;
   }
 
   void deactivate() {
@@ -653,19 +670,24 @@ class EnemyComponent extends PositionComponent
       facingRight = _toPlayer.x >= 0;
     }
 
-    if (type == EnemyType.caster) {
-      if (distance > 104 && distance > 0) {
+    final definition = enemyDefinitionsById[id]!;
+    if (definition.isRanged) {
+      final minimumDistance = definition.keepDistanceMin!;
+      final maximumDistance = definition.keepDistanceMax!;
+      if (distance > maximumDistance && distance > 0) {
         position.addScaled(_toPlayer, moveSpeed * dt / distance);
-      } else if (distance < 80 && distance > 0) {
+      } else if (distance < minimumDistance && distance > 0) {
         position.addScaled(_toPlayer, -moveSpeed * dt / distance);
       }
-      if (casterTimer >= 2.5) {
+      if (casterTimer >= definition.shotInterval!) {
         casterTimer = 0;
         final enemyBoltCount = game.projectiles
-            .where((p) => p.type == ProjectileType.enemy)
+            .where((projectile) => projectile.type == ProjectileType.enemy)
             .length;
-        if (enemyBoltCount < 60 && distance > 0) {
-          game.spawnProjectile(
+        if (distance > 0 &&
+            distance <= definition.projectileRange! &&
+            enemyBoltCount < GameBudgets.enemyProjectiles) {
+          game.trySpawnProjectile(
             type: ProjectileType.enemy,
             start: position,
             direction: _toPlayer,
@@ -724,66 +746,71 @@ class EnemyComponent extends PositionComponent
       game.kills++;
       game.spawnXpGem(position.clone(), xpValue);
       deactivate();
+      if (isBoss) game.bossDefeated(this);
     }
   }
 
   @override
   void render(Canvas canvas) {
     if (!active) return;
-    final frames = game.enemyFrames[type] ?? const [];
+    final definition = enemyDefinitionsById[id]!;
+    final frames = game.enemyFrames[id] ?? const [];
     final paint = flashTimer > 0 ? _whiteFlashPaint : _pixelPaint;
-    final drawSize = type == EnemyType.bruiser ? 80.0 : 64.0;
-    final half = drawSize * 0.5;
+    final sizeMultiplier = bossDefinition?.spriteScale ?? 1;
+    final drawWidth =
+        definition.frameWidth * GameConfig.spriteScale * sizeMultiplier;
+    final drawHeight =
+        definition.frameHeight * GameConfig.spriteScale * sizeMultiplier;
+    final halfWidth = drawWidth * 0.5;
+    final halfHeight = drawHeight * 0.5;
 
     if (frames.isNotEmpty) {
       final idx = (animTime * 5).floor() % frames.length;
       canvas.save();
       if (!facingRight) canvas.scale(-1, 1);
-      _renderOffset.setValues(-half, -half);
+      _renderOffset.setValues(-halfWidth, -halfHeight);
       frames[idx].render(
         canvas,
         position: _renderOffset,
-        size: Vector2.all(drawSize),
+        size: Vector2(drawWidth, drawHeight),
         overridePaint: paint,
       );
       canvas.restore();
     } else {
-      final sprite = game.enemySprites[type];
+      final sprite = game.enemySprites[id];
       if (sprite != null) {
         canvas.save();
         if (!facingRight) canvas.scale(-1, 1);
-        _renderOffset.setValues(-half, -half);
+        _renderOffset.setValues(-halfWidth, -halfHeight);
         sprite.render(
           canvas,
           position: _renderOffset,
-          size: Vector2.all(drawSize),
+          size: Vector2(drawWidth, drawHeight),
           overridePaint: paint,
         );
         canvas.restore();
       } else {
-        final fallback = switch (type) {
-          EnemyType.swarmer => const Color(0xFF7DCC74),
-          EnemyType.bruiser => const Color(0xFFB85C38),
-          EnemyType.caster => const Color(0xFF9B7BFF),
-        };
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromCenter(
               center: Offset.zero,
-              width: drawSize * 0.75,
-              height: drawSize * 0.75,
+              width: drawWidth * 0.75,
+              height: drawHeight * 0.75,
             ),
             const Radius.circular(10),
           ),
-          Paint()..color = flashTimer > 0 ? const Color(0xFFFFFFFF) : fallback,
+          Paint()
+            ..color = flashTimer > 0
+                ? const Color(0xFFFFFFFF)
+                : definition.fallbackColor,
         );
       }
     }
 
     // Crisp health bar above damaged enemies
     if (health < maxHealth && maxHealth > 0) {
-      final barWidth = type == EnemyType.bruiser ? 60.0 : 44.0;
-      final topY = -half - 8;
+      final barWidth = max(12.0, drawWidth - 20);
+      final topY = -halfHeight - 8;
       canvas.drawRect(
         Rect.fromLTWH(-barWidth / 2, topY, barWidth, 5),
         Paint()..color = const Color(0xCC14101E),
@@ -855,7 +882,7 @@ class ProjectileComponent extends PositionComponent
          priority: 11,
        );
 
-  final ProjectileType type;
+  ProjectileType type;
   final Vector2 direction;
   double damage;
   double speed;
@@ -869,11 +896,13 @@ class ProjectileComponent extends PositionComponent
   final Vector2 _renderSize = Vector2.zero();
 
   void activate({
+    required ProjectileType type,
     required Vector2 start,
     required Vector2 direction,
     Vector2? target,
     double damage = 0,
   }) {
+    this.type = type;
     position.setFrom(start);
     this.direction.setFrom(direction);
     if (this.direction.length2 > 0) this.direction.normalize();
@@ -897,6 +926,19 @@ class ProjectileComponent extends PositionComponent
         speed = 360;
         distanceRemaining = 640;
     }
+    size.setValues(
+      switch (type) {
+        ProjectileType.magic => 32,
+        ProjectileType.inferno => 40,
+        ProjectileType.enemy => 28,
+      },
+      switch (type) {
+        ProjectileType.magic => 32,
+        ProjectileType.inferno => 40,
+        ProjectileType.enemy => 28,
+      },
+    );
+    priority = type == ProjectileType.enemy ? 11 : 12;
     exploded = false;
     active = true;
     animTime = 0;

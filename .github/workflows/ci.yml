@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'v2/**']
   pull_request:
 
 jobs:
@@ -15,6 +15,16 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Check asset size budget
+        run: |
+          set -euo pipefail
+          max_bytes=$((10 * 1024 * 1024))
+          total_bytes=$(find assets -type f -printf '%s\n' | awk '{ total += $1 } END { print total + 0 }')
+          echo "Asset size: $total_bytes bytes (limit: $max_bytes bytes)"
+          if [ "$total_bytes" -gt "$max_bytes" ]; then
+            echo "Assets exceed the 10 MiB CI budget."
+            exit 1
+          fi
       - run: flutter analyze
       - run: flutter test
 

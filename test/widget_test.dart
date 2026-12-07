@@ -1,6 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
-import 'package:flame/components.dart';
+import 'package:flame/game.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,8 +11,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:arcane_sword_sorcery/game/arcane_game.dart';
 import 'package:arcane_sword_sorcery/game/arcane_components.dart';
 import 'package:arcane_sword_sorcery/game/audio_service.dart';
+import 'package:arcane_sword_sorcery/game/budgets.dart';
+import 'package:arcane_sword_sorcery/game/data/definitions.dart';
+import 'package:arcane_sword_sorcery/game/game_config.dart';
 import 'package:arcane_sword_sorcery/game/game_models.dart';
+import 'package:arcane_sword_sorcery/game/game_persistence.dart';
 import 'package:arcane_sword_sorcery/main.dart';
+
+class _RecordingAudioService implements AudioService {
+  _RecordingAudioService(this.initializeResult);
+
+  final bool initializeResult;
+  var playCount = 0;
+  var isDisposed = false;
+
+  @override
+  Future<bool> init() async => initializeResult;
+
+  @override
+  void play(GameSfx sfx, {double volume = 1.0}) {
+    playCount++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    isDisposed = true;
+  }
+}
 
 Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
   final stopwatch = Stopwatch()..start();
@@ -31,24 +58,388 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('main menu renders with BEGIN RUN and SETTINGS', (tester) async {
+  testWidgets('main menu renders standard run and settings', (tester) async {
     await tester.pumpWidget(
       const ArcaneApp(audioService: SilentAudioService()),
     );
-    await _pumpUntilFound(tester, find.text('BEGIN RUN'));
+    await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
 
     expect(find.byType(MaterialApp), findsOneWidget);
     expect(find.text('ARCANE SWORD'), findsOneWidget);
-    expect(find.text('BEGIN RUN'), findsOneWidget);
+    expect(find.text('BEGIN 15-ROUND RUN'), findsOneWidget);
     expect(find.text('SETTINGS'), findsOneWidget);
     expect(find.text('QUIT GAME'), findsOneWidget);
-    expect(find.text('VERSION 1.0.0'), findsOneWidget);
+    expect(find.text('VERSION 2.0.0-alpha.1'), findsOneWidget);
 
-    // Tapping BEGIN RUN starts the run and displays the HUD and Round 1 banner.
-    await tester.tap(find.text('BEGIN RUN'));
+    // Tapping the standard run button starts at round 1.
+    await tester.tap(find.text('BEGIN 15-ROUND RUN'));
     await tester.pump();
-    expect(find.textContaining('ROUND 1/10'), findsOneWidget);
+    expect(find.textContaining('ROUND 1/15'), findsOneWidget);
     expect(find.text('KILLS 0'), findsOneWidget);
+  });
+
+  testWidgets('F3 toggles the live diagnostics overlay', (tester) async {
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
+    await tester.tap(find.text('BEGIN 15-ROUND RUN'));
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.f3);
+    await tester.pump();
+
+    expect(find.textContaining('FPS'), findsOneWidget);
+
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.f3);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.f3);
+    await tester.pump();
+    expect(find.textContaining('FPS'), findsNothing);
+  });
+
+  testWidgets('menu exposes endless mode after its unlock is saved', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      saveV2PreferenceKey: jsonEncode(
+        const SaveData(endlessUnlocked: true).toJson(),
+      ),
+    });
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('ENDLESS MODE'));
+
+    await tester.tap(find.text('ENDLESS MODE'));
+    await tester.pump();
+
+    expect(find.text('ROUND 1 • ENDLESS'), findsOneWidget);
+  });
+
+  test(
+    'audio fallback activates when the preferred backend is unavailable',
+    () async {
+      final primary = _RecordingAudioService(false);
+      final fallback = _RecordingAudioService(true);
+      final audio = FallbackAudioService(primary: primary, fallback: fallback);
+
+      expect(await audio.init(), isTrue);
+      audio.play(GameSfx.hit);
+      expect(primary.playCount, 0);
+      expect(fallback.playCount, 1);
+
+      await audio.dispose();
+      expect(primary.isDisposed, isTrue);
+      expect(fallback.isDisposed, isTrue);
+    },
+  );
+
+  test('persistence write failures are reported to the player', () async {
+    final repository = MemorySaveRepository(writeEnabled: false);
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      saveRepository: repository,
+    );
+
+    await expectLater(game.saveSettings(), throwsA(isA<SaveWriteException>()));
+
+    game
+      ..startRun()
+      ..kills = 1
+      ..endRun();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(game.persistenceError, contains('may not be retained'));
+  });
+
+  test('game definitions are unique and reference existing assets', () {
+    final spritePaths = AssetReferences.sprites.toSet();
+    expect(validateGameDefinitions(existingSpriteAssets: spritePaths), isEmpty);
+    expect(
+      enemyDefinitions.map((definition) => definition.id).toSet(),
+      hasLength(enemyDefinitions.length),
+    );
+    expect(
+      upgradePool.map((upgrade) => upgrade.id).toSet(),
+      hasLength(upgradePool.length),
+    );
+    for (final sprite in AssetReferences.sprites) {
+      expect(
+        File('assets/images/$sprite').existsSync(),
+        isTrue,
+        reason: sprite,
+      );
+    }
+    for (final sound in GameSfx.values) {
+      expect(
+        File('assets/audio/${sound.assetName}').existsSync(),
+        isTrue,
+        reason: sound.assetName,
+      );
+    }
+    expect(
+      GameSfx.values.map((sound) => sound.assetName).toSet(),
+      hasLength(GameSfx.values.length),
+    );
+    for (var round = 1; round <= GameConfig.maxRounds; round++) {
+      final table = spawnTable.singleWhere(
+        (entry) => entry.containsRound(round),
+      );
+      expect(table.weights.values.reduce((a, b) => a + b), 100);
+    }
+  });
+
+  test(
+    'foundation schemas accept valid relic, class, arena, and achievement data',
+    () {
+      const relic = RelicDef(
+        id: 'test_relic',
+        name: 'Test Relic',
+        rarity: RelicRarity.common,
+        effect: RelicEffect.goldBonus,
+        value: 0.25,
+      );
+      const playerClass = PlayerClassDef(
+        id: 'test_class',
+        name: 'Test Class',
+        sprite: 'player.png',
+        spriteTier: SpriteSizeTier.small,
+        startingWeaponId: 'sword',
+        baseHealth: 100,
+        baseMoveSpeed: 320,
+        traits: [
+          PlayerTraitDef(
+            id: 'guard',
+            effect: PlayerTraitEffect.damageReduction,
+            value: 0.1,
+          ),
+        ],
+        unlockCondition: 'Default',
+      );
+      const arena = ArenaDef(
+        id: 'test_arena',
+        name: 'Test Arena',
+        width: 5760,
+        height: 3240,
+        tileSet: 'floor_tiles.png',
+        hazards: [],
+        spawnTables: spawnTable,
+        discoveries: discoveryDefinitions,
+        unlockCondition: 'Default',
+      );
+      const achievement = AchievementDef(
+        id: 'test_achievement',
+        name: 'Test Achievement',
+        description: 'Complete a test run.',
+        condition: AchievementCondition.winRun,
+        rewardGold: 25,
+      );
+
+      expect(
+        validateGameDefinitions(
+          existingSpriteAssets: AssetReferences.sprites.toSet(),
+          relics: [relic],
+          classes: [playerClass],
+          arenas: [arena],
+          achievements: [achievement],
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'definition validation catches invalid schemas and asset references',
+    () {
+      const classDefinition = PlayerClassDef(
+        id: 'bad_class',
+        name: 'Bad Class',
+        sprite: 'missing.png',
+        spriteTier: SpriteSizeTier.small,
+        startingWeaponId: 'missing_weapon',
+        baseHealth: 0,
+        baseMoveSpeed: 0,
+        traits: [],
+        unlockCondition: 'locked',
+      );
+      const arena = ArenaDef(
+        id: 'bad_arena',
+        name: 'Bad Arena',
+        width: 0,
+        height: 1,
+        tileSet: 'missing_tiles.png',
+        hazards: [],
+        spawnTables: [],
+        discoveries: [],
+        unlockCondition: 'locked',
+      );
+
+      final errors = validateGameDefinitions(
+        existingSpriteAssets: AssetReferences.sprites.toSet(),
+        relics: const [
+          RelicDef(
+            id: 'duplicate',
+            name: 'Bad Relic',
+            rarity: RelicRarity.common,
+            effect: RelicEffect.goldBonus,
+            value: -1,
+          ),
+          RelicDef(
+            id: 'duplicate',
+            name: 'Duplicate Relic',
+            rarity: RelicRarity.rare,
+            effect: RelicEffect.revive,
+            value: 1,
+          ),
+        ],
+        classes: const [classDefinition, classDefinition],
+        arenas: const [arena, arena],
+        achievements: const [
+          AchievementDef(
+            id: 'bad_achievement',
+            name: 'Bad Achievement',
+            description: 'Invalid target.',
+            condition: AchievementCondition.reachRound,
+            target: 0,
+            unlockId: 'missing_unlock',
+          ),
+          AchievementDef(
+            id: 'bad_achievement',
+            name: 'Duplicate Achievement',
+            description: 'Duplicate ID.',
+            condition: AchievementCondition.winRun,
+          ),
+        ],
+      );
+
+      expect(errors, contains('Relic definition ids must be unique.'));
+      expect(errors, contains('Class definition ids must be unique.'));
+      expect(errors, contains('Arena definition ids must be unique.'));
+      expect(errors, contains('Achievement definition ids must be unique.'));
+      expect(
+        errors,
+        contains(
+          'Class "bad_class" references missing sprite '
+          '"missing.png".',
+        ),
+      );
+      expect(
+        errors,
+        contains(
+          'Class "bad_class" references unknown weapon '
+          '"missing_weapon".',
+        ),
+      );
+      expect(
+        errors,
+        contains(
+          'Arena "bad_arena" references missing tile set '
+          '"missing_tiles.png".',
+        ),
+      );
+      expect(
+        errors,
+        contains('Achievement "bad_achievement" has invalid data.'),
+      );
+      expect(
+        errors,
+        contains(
+          'Achievement "bad_achievement" references unknown unlock '
+          '"missing_unlock".',
+        ),
+      );
+    },
+  );
+
+  test('sprite tiers resolve to the documented 4x display sizes', () {
+    expect(SpriteSizeTier.values.map((tier) => tier.displayPixels), [
+      64,
+      128,
+      256,
+      384,
+      512,
+    ]);
+  });
+
+  test(
+    'V1 preference keys migrate to one V2 save without being deleted',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'high_score': 987,
+        'best_kills': 42,
+        'best_time_seconds': 321,
+        'master_volume': 0.65,
+        'touch_controls_enabled': true,
+      });
+
+      final data = await SharedPrefsSaveRepository().load(
+        defaultTouchControls: false,
+      );
+      final preferences = await SharedPreferences.getInstance();
+
+      expect(data.highScore, 987);
+      expect(data.bestKills, 42);
+      expect(data.bestTimeSeconds, 321);
+      expect(data.masterVolume, 0.65);
+      expect(data.touchControlsEnabled, isTrue);
+      expect(
+        jsonDecode(preferences.getString(saveV2PreferenceKey)!)['version'],
+        2,
+      );
+      expect(preferences.getInt('high_score'), 987);
+      expect(preferences.getInt('best_kills'), 42);
+      expect(preferences.getInt('best_time_seconds'), 321);
+      expect(preferences.getDouble('master_volume'), 0.65);
+      expect(preferences.getBool('touch_controls_enabled'), isTrue);
+    },
+  );
+
+  test('corrupt V2 save falls back to defaults without crashing', () async {
+    SharedPreferences.setMockInitialValues({saveV2PreferenceKey: '{'});
+    final data = await SharedPrefsSaveRepository().load(
+      defaultTouchControls: true,
+    );
+
+    expect(data.highScore, 0);
+    expect(data.bestKills, 0);
+    expect(data.bestTimeSeconds, 0);
+    expect(data.masterVolume, 1);
+    expect(data.touchControlsEnabled, isTrue);
+  });
+
+  test('V2 save repository round-trips the complete save object', () async {
+    final repository = SharedPrefsSaveRepository();
+    const data = SaveData(
+      highScore: 1200,
+      bestKills: 55,
+      bestTimeSeconds: 700,
+      masterVolume: 0.4,
+      touchControlsEnabled: true,
+      endlessUnlocked: true,
+    );
+
+    await repository.save(data);
+    final loaded = await repository.load(defaultTouchControls: false);
+
+    expect(loaded.version, 2);
+    expect(loaded.highScore, data.highScore);
+    expect(loaded.bestKills, data.bestKills);
+    expect(loaded.bestTimeSeconds, data.bestTimeSeconds);
+    expect(loaded.masterVolume, data.masterVolume);
+    expect(loaded.touchControlsEnabled, data.touchControlsEnabled);
+    expect(loaded.endlessUnlocked, isTrue);
+  });
+
+  test('existing V2 saves default endless unlock to false', () {
+    final data = SaveData.fromJson({
+      'version': 2,
+      'high_score': 10,
+      'best_kills': 2,
+      'best_time_seconds': 30,
+      'master_volume': 0.8,
+      'touch_controls_enabled': false,
+    });
+
+    expect(data.endlessUnlocked, isFalse);
   });
 
   test('XP increases level, preserves remainder, and queues multi-levels', () {
@@ -71,15 +462,76 @@ void main() {
     expect(game.pendingLevelUps, 3);
   });
 
-  test('completing round 10 opens a victory state', () {
-    final game = ArcaneGame(audioService: const SilentAudioService());
+  test('defeating the round-15 boss wins and unlocks endless mode', () async {
+    final repository = MemorySaveRepository();
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      saveRepository: repository,
+    );
     game.startRun();
-    game.round = 10;
+    game.round = 15;
 
-    game.update(75);
+    game.update(0);
+    final boss = game.currentBoss!;
+    boss.takeHit(boss.health, Vector2.zero(), 0);
+    await Future<void>.delayed(Duration.zero);
 
     expect(game.running, isFalse);
     expect(game.won, isTrue);
+    expect(game.endlessUnlocked, isTrue);
+    expect(repository.data.endlessUnlocked, isTrue);
+  });
+
+  test('boss rounds use ten enemy slots and enrage after 120 seconds', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      random: Random(42),
+    )..startRun();
+    game.round = 5;
+
+    game.update(0);
+
+    final boss = game.currentBoss!;
+    final initialDamage = boss.damage;
+    expect(boss.isBoss, isTrue);
+    expect(game.activeEnemySlots, GameBudgets.bossEnemySlots);
+    expect(boss.bossEnraged, isFalse);
+
+    game.update(GameConfig.bossEnrageSeconds);
+
+    expect(boss.bossEnraged, isTrue);
+    expect(boss.damage, closeTo(initialDamage * 1.5, 1e-6));
+  });
+
+  test('defeating a non-final boss immediately advances the round', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      random: Random(42),
+    )..startRun();
+    game.round = 10;
+    game.update(0);
+
+    game.currentBoss!.takeHit(game.currentBoss!.health, Vector2.zero(), 0);
+
+    expect(game.round, 11);
+    expect(game.bossesDefeated, 1);
+    expect(game.breatherRemaining, inInclusiveRange(3, 5));
+    expect(game.running, isTrue);
+  });
+
+  test('endless mode continues after defeating the round-15 boss', () {
+    final game =
+        ArcaneGame(audioService: const SilentAudioService(), random: Random(42))
+          ..endlessUnlocked = true
+          ..startRun(endless: true)
+          ..round = 15;
+    game.update(0);
+    game.currentBoss!.takeHit(game.currentBoss!.health, Vector2.zero(), 0);
+
+    expect(game.running, isTrue);
+    expect(game.won, isFalse);
+    expect(game.round, 16);
+    expect(game.endlessMode, isTrue);
   });
 
   test('round countdown is rounded up from the round accumulator', () {
@@ -126,6 +578,18 @@ void main() {
 
     expect(game.gems, hasLength(1));
     expect(game.gems.single.value, 301);
+  });
+
+  test('XP gem overflow stays bounded while preserving all XP', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+
+    for (var i = 0; i < GameBudgets.maxXpGems + 100; i++) {
+      game.spawnXpGem(Vector2(100 + i * 200, 100), 1);
+    }
+
+    expect(game.gems.length, lessThanOrEqualTo(GameBudgets.maxXpGems));
+    expect(game.gems.fold<int>(0, (total, gem) => total + gem.value), 400);
   });
 
   test('XP collection removes gems in place and preserves their value', () {
@@ -211,6 +675,50 @@ void main() {
     expect(identical(game.spawnScorchMark(Vector2.zero()), scorch), isTrue);
   });
 
+  test('projectile pool enforces its configured capacity', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    for (var i = 0; i < GameBudgets.projectiles; i++) {
+      expect(
+        game.trySpawnProjectile(
+          type: ProjectileType.magic,
+          start: Vector2(i.toDouble(), 0),
+          direction: Vector2(1, 0),
+        ),
+        isNotNull,
+      );
+    }
+
+    expect(
+      game.trySpawnProjectile(
+        type: ProjectileType.magic,
+        start: Vector2.zero(),
+        direction: Vector2(1, 0),
+      ),
+      isNull,
+    );
+    expect(game.projectiles, hasLength(GameBudgets.projectiles));
+    game.releaseProjectile(game.projectiles.first);
+    expect(
+      game.trySpawnProjectile(
+        type: ProjectileType.magic,
+        start: Vector2.zero(),
+        direction: Vector2(1, 0),
+      ),
+      isNotNull,
+    );
+    final released = game.projectiles.first;
+    game.releaseProjectile(released);
+    final enemyProjectile = game.trySpawnProjectile(
+      type: ProjectileType.enemy,
+      start: Vector2.zero(),
+      direction: Vector2(1, 0),
+      damage: 5,
+    );
+    expect(identical(enemyProjectile, released), isTrue);
+    expect(enemyProjectile!.type, ProjectileType.enemy);
+  });
+
   test('run end and victory transitions only happen once', () {
     var endStateChanges = 0;
     final defeatedGame = ArcaneGame(
@@ -273,13 +781,13 @@ void main() {
     await tester.pumpWidget(
       const ArcaneApp(audioService: SilentAudioService()),
     );
-    await _pumpUntilFound(tester, find.text('BEGIN RUN'));
+    await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
 
-    await tester.tap(find.text('BEGIN RUN'));
+    await tester.tap(find.text('BEGIN 15-ROUND RUN'));
     await tester.pump();
 
     final health = find.textContaining('HP 100');
-    final round = find.text('ROUND 1/10');
+    final round = find.text('ROUND 1/15');
     expect(
       tester.getRect(round).left,
       greaterThan(tester.getRect(health).right),
@@ -459,28 +967,51 @@ void main() {
     expect(bruiser.hitRadius, 28);
   });
 
-  test('sword-only play can hit casters in rounds 8 through 10', () {
-    for (var round = 8; round <= 10; round++) {
+  test('enemy activation looks up definitions by string id', () {
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    final bruiser = game.enemies.first
+      ..activate(
+        id: 'bruiser',
+        spawnPosition: game.player.position.clone(),
+        round: 1,
+      );
+
+    expect(bruiser.id, 'bruiser');
+    expect(bruiser.maxHealth, 80);
+    expect(bruiser.size, Vector2(80, 80));
+  });
+
+  test(
+    'caster keeps its data-defined range and fires within projectile range',
+    () {
       final game = ArcaneGame(audioService: const SilentAudioService());
       game.startRun();
-      game.round = round;
       final caster = game.enemies.first
         ..activate(
-          type: EnemyType.caster,
-          spawnPosition: game.player.position + Vector2(450, 0),
-          round: round,
+          id: 'caster',
+          spawnPosition: game.player.position + Vector2(470, 0),
+          round: 5,
         );
 
-      for (var frame = 0; frame < 600 && caster.active; frame++) {
-        const dt = 1 / 60;
-        caster.update(dt);
-        game.player.update(dt);
-        game.player.updateSword(dt);
+      for (var frame = 0; frame < 60; frame++) {
+        caster.update(1 / 60);
       }
 
-      expect(caster.health, lessThan(caster.maxHealth), reason: 'round $round');
-    }
-  });
+      expect(
+        caster.position.distanceTo(game.player.position),
+        inInclusiveRange(448, 512),
+      );
+      caster.casterTimer = 2.5;
+      caster.update(0);
+      expect(
+        game.projectiles.where(
+          (projectile) => projectile.type == ProjectileType.enemy,
+        ),
+        hasLength(1),
+      );
+    },
+  );
 
   test('enemy spawner catches up at most three spawns per frame', () {
     final game = ArcaneGame(
@@ -496,10 +1027,55 @@ void main() {
     expect(game.enemies.where((enemy) => enemy.active), hasLength(6));
   });
 
-  test('enemy spawn rate follows the configured rate for each round', () {
-    final expectedSpawnsByRound = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3];
+  test('seeded 15-round simulation respects entity budgets', () {
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      saveRepository: MemorySaveRepository(),
+      random: Random(8675309),
+    )..startRun();
+    game
+      ..playerMaxHealth = 1e12
+      ..playerHealth = 1e12
+      ..damageReduction = 1
+      ..swordDamage = 10000
+      ..swordReach = 2000;
 
-    for (var round = 1; round <= 10; round++) {
+    var maxActiveEnemies = 0;
+    for (var second = 0; second < GameConfig.maxRounds * 110; second++) {
+      game.update(1);
+      final boss = game.currentBoss;
+      if (boss != null) {
+        boss.deactivate();
+        game.bossDefeated(boss);
+      }
+      while (game.pausedForUpgrade && game.offeredUpgrades.isNotEmpty) {
+        game.chooseUpgrade(game.offeredUpgrades.first);
+      }
+      final activeEnemies = game.enemies.where((enemy) => enemy.active).length;
+      maxActiveEnemies = max(maxActiveEnemies, activeEnemies);
+      expect(activeEnemies, lessThanOrEqualTo(GameBudgets.nativeEnemies));
+      expect(
+        game.activeEnemySlots,
+        lessThanOrEqualTo(GameBudgets.nativeEnemies),
+      );
+      expect(game.gems.length, lessThanOrEqualTo(GameBudgets.maxXpGems));
+      if (game.won) break;
+    }
+
+    expect(
+      game.won,
+      isTrue,
+      reason:
+          'Reached round ${game.round}; current boss health '
+          '${game.currentBoss?.health ?? 0}.',
+    );
+    expect(maxActiveEnemies, lessThanOrEqualTo(GameBudgets.nativeEnemies));
+  });
+
+  test('enemy spawn rate follows the configured rate for each round', () {
+    final expectedSpawnsByRound = [1, 1, 1, 1, 2, 2, 2, 2, 3, 2, 3, 3, 3, 3, 3];
+
+    for (var round = 1; round <= GameConfig.maxRounds; round++) {
       final game = ArcaneGame(
         audioService: const SilentAudioService(),
         random: Random(42),
@@ -529,12 +1105,19 @@ void main() {
       expect(enemyTypeForSpawn(round, 0.75), EnemyType.bruiser);
     }
 
-    for (final round in [5, 10]) {
+    for (final round in [5, 10, 11, 15]) {
       expect(enemyTypeForSpawn(round, 0.599), EnemyType.swarmer);
       expect(enemyTypeForSpawn(round, 0.6), EnemyType.bruiser);
       expect(enemyTypeForSpawn(round, 0.799), EnemyType.bruiser);
       expect(enemyTypeForSpawn(round, 0.8), EnemyType.caster);
     }
+
+    expect([5, 10, 15, 20].map((round) => bossDefinitionForRound(round).id), [
+      'iron_warden',
+      'void_caster',
+      'arcane_sovereign',
+      'iron_warden',
+    ]);
   });
 
   test('spawns skipped at the active enemy cap are not queued', () {
@@ -729,9 +1312,9 @@ void main() {
     await tester.pumpWidget(
       const ArcaneApp(audioService: SilentAudioService()),
     );
-    await _pumpUntilFound(tester, find.text('BEGIN RUN'));
+    await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
 
-    await tester.tap(find.text('BEGIN RUN'));
+    await tester.tap(find.text('BEGIN 15-ROUND RUN'));
     await tester.pump();
     expect(find.text('PAUSED'), findsNothing);
 

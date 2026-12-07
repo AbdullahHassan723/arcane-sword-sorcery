@@ -1,17 +1,96 @@
-# arcane_sword_sorcery
+# Arcane Sword & Sorcery
 
-A new Flutter project.
+A pixel-art arena survival game built with Flutter and Flame. Survive 15
+increasingly difficult rounds, defeat bosses, find ancient shrines, collect XP,
+and choose upgrades to build a stronger hero.
 
-## Getting Started
+## Play
 
-This project is a starting point for a Flutter application.
+- Move with **WASD** or the **arrow keys**. Touch devices can use the on-screen
+  joystick, which can also be enabled in Settings.
+- The sword attacks automatically when enemies are in range.
+- Ranged casters keep a data-defined 448–512 game-pixel standoff and fire
+  within 640 pixels.
+- Explore the arena to discover basic magic, a stronger sword, a barrier, and
+  an inferno burst.
+- Collect enemy XP drops to level up and select one of up to three upgrades.
+- Standard rounds last about 75 seconds, with a 3–5 second breather between
+  rounds. Bosses appear on rounds 5, 10, and 15; defeating the round-15 boss
+  unlocks endless mode, where bosses return every five rounds.
+- Boss rounds continue until the boss is defeated. After 120 seconds the boss
+  enrages and deals 50% more damage; normal enemy spawning is reduced by half
+  while the boss is active.
+- Press **Esc** or **P** to pause. Runs pause automatically when the app loses
+  focus.
+- Press **F3** to toggle the live FPS and entity-count diagnostics.
+- A run ends when health reaches zero; standard-mode victory requires defeating
+  the round-15 boss. Best score, kills, survival time, and the endless-mode
+  unlock are saved locally on the device. Existing V1 scores and settings
+  migrate automatically into the versioned V2 save.
 
-A few resources to get you started if this is your first Flutter project:
+## Development
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+Requirements: Flutter stable, Dart SDK `^3.14.2`, and platform build tools for
+the target you are building.
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Current content data and typed schemas live in
+[`lib/game/data/definitions.dart`](lib/game/data/definitions.dart). The V1
+catalogs are populated; relic, class, arena, and achievement catalogs remain
+empty until their feature phases. Definition validation and the documented
+4× sprite-size tiers are covered by the test suite.
+
+```sh
+flutter pub get
+flutter analyze
+flutter test
+flutter run
+```
+
+Supported and configured build targets are Android, Windows, Linux, and web.
+The GitHub Actions workflows analyze and test the project, build the desktop,
+Android, and web targets, deploy web builds to GitHub Pages, and publish
+tagged desktop and Android releases.
+
+```sh
+flutter build apk --release
+flutter build appbundle --release
+flutter build windows --release
+flutter build linux --release
+flutter build web --release
+```
+
+## Android release signing
+
+Local release builds without signing variables use the debug key. The tagged
+release workflow requires a private upload keystore and fails if signing
+secrets are missing; it never publishes a debug-signed APK as a tagged release.
+
+Create and back up an upload keystore outside the repository. Add these GitHub
+Actions repository secrets:
+
+- `ANDROID_KEYSTORE_BASE64` — base64-encoded keystore file.
+- `ANDROID_KEYSTORE_PASSWORD` — keystore password.
+- `ANDROID_KEY_ALIAS` — upload key alias.
+- `ANDROID_KEY_PASSWORD` — upload key password.
+
+Keep the keystore and passwords private and backed up. Do not commit them to
+the repository. The release workflow decodes the keystore into the ephemeral
+runner's temporary directory and passes its path to Gradle.
+
+On Windows, `keytool` is available with a JDK. This creates a key and prompts
+for passwords; run it from a secure directory, not the repository:
+
+```powershell
+New-Item -ItemType Directory -Force C:\secure | Out-Null
+keytool -genkeypair -v -keystore C:\secure\arcane-upload.jks `
+  -alias arcane-upload -keyalg RSA -keysize 2048 -validity 10000
+$keyBase64 = [Convert]::ToBase64String(
+  [IO.File]::ReadAllBytes('C:\secure\arcane-upload.jks')
+)
+Set-Clipboard -Value $keyBase64
+```
+
+Paste the clipboard value into the `ANDROID_KEYSTORE_BASE64` GitHub secret, and
+store the remaining three values as their matching secrets. Keep a separate
+secure backup of the keystore; losing it can prevent future updates signed
+with the same upload key.
