@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flame/components.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -342,5 +343,46 @@ void main() {
     await tester.tap(find.text('RESUME'));
     await tester.pump();
     expect(find.text('PAUSED'), findsNothing);
+  });
+
+  testWidgets('held movement key is restored after pause and resume', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.keyboard, (call) async {
+      if (call.method == 'getKeyboardState') {
+        return {
+          PhysicalKeyboardKey.keyD.usbHidUsage: LogicalKeyboardKey.keyD.keyId,
+        };
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.keyboard, null),
+    );
+
+    final game = ArcaneGame(audioService: const SilentAudioService());
+    game.startRun();
+    final startX = game.player.position.x;
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyD);
+    game.lifecycleStateChange(AppLifecycleState.inactive);
+    expect(game.paused, isTrue);
+
+    // The app missed key-up while unfocused; the OS still reports D held.
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyD);
+    game.lifecycleStateChange(AppLifecycleState.resumed);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    expect(
+      HardwareKeyboard.instance.logicalKeysPressed,
+      contains(LogicalKeyboardKey.keyD),
+    );
+
+    game.togglePause();
+    game.update(0.1);
+    expect(game.player.position.x, greaterThan(startX));
   });
 }

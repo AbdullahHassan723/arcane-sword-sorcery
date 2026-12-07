@@ -583,6 +583,8 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
       pauseOnFocusLoss();
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(HardwareKeyboard.instance.syncKeyboardState());
     }
   }
 
@@ -707,12 +709,8 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
     playerHealth = min(playerMaxHealth, playerHealth + healthRegen * dt);
 
-    player.updateMovement(
-      HardwareKeyboard.instance.logicalKeysPressed,
-      joystickInput,
-      moveSpeed,
-      dt,
-    );
+    final movementKeys = HardwareKeyboard.instance.logicalKeysPressed;
+    player.updateMovement(movementKeys, joystickInput, moveSpeed, dt);
     player.updateSword(dt);
     _updateMagic(dt);
     _updateInferno(dt);
