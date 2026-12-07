@@ -43,6 +43,9 @@ extension ArcaneGameLifecycle on ArcaneGame {
     round = 1;
     roundTimeRemaining = GameConfig.roundDurationSeconds;
     endlessMode = endless;
+    practiceRun = false;
+    qaInvulnerable = false;
+    qaFastForward = false;
     goldEarned = 0;
     bossesDefeated = 0;
     relicsHeld.clear();
@@ -65,18 +68,9 @@ extension ArcaneGameLifecycle on ArcaneGame {
     healthRegen = playerBaseStats.healthRegen;
     damageReduction = playerBaseStats.damageReduction;
     xpBonus = playerBaseStats.xpBonus;
-    swordDamage = playerBaseStats.sword.damage;
-    swordCooldown = playerBaseStats.sword.cooldown;
-    swordReach = playerBaseStats.sword.reach;
-    magicDamage = playerBaseStats.magic.damage;
-    magicCooldown = playerBaseStats.magic.cooldown;
-    magicProjectiles = playerBaseStats.magic.projectiles;
-    hasMagic = false;
+    weaponSystem.reset();
     hasStrongerSword = false;
     hasBarrier = false;
-    hasInferno = false;
-    infernoDamage = playerBaseStats.inferno.damage;
-    infernoCooldown = playerBaseStats.inferno.cooldown;
     barrierHealth = playerBaseStats.barrierHealth;
     barrierMaxHealth = playerBaseStats.barrierHealth;
     barrierBroken = false;
@@ -92,18 +86,12 @@ extension ArcaneGameLifecycle on ArcaneGame {
 
     _spawnAccumulator = 0;
     _roundAccumulator = 0;
-    _magicAccumulator = 0;
-    _infernoAccumulator = 0;
     _elapsedAccumulator = 0;
     _breatherRemaining = 0;
     _roundBannerRemaining = GameConfig.roundBannerSeconds;
     _discoveryBannerText = null;
     _discoveryBannerTimer = 0;
     persistenceError = null;
-    _magicCasting = false;
-    _magicCastTimer = 0;
-    _infernoCasting = false;
-    _infernoCastTimer = 0;
     _shakeTimer = 0;
     _shakeIntensity = 0;
 
@@ -121,6 +109,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
     _hideOverlay(GameOverlays.pause);
     _hideOverlay(GameOverlays.upgrade);
     _hideOverlay(GameOverlays.settings);
+    _hideOverlay(GameOverlays.qaTools);
     _upgradeModalOpen = false;
     _showOverlay(GameOverlays.hud);
     _showOverlay(GameOverlays.roundBanner);
@@ -163,6 +152,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
 
   void returnToMenu() {
     running = false;
+    qaFastForward = false;
     _upgradeModalOpen = false;
     pauseEngine();
     _hideOverlay(GameOverlays.hud);
@@ -171,6 +161,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
     _hideOverlay(GameOverlays.upgrade);
     _hideOverlay(GameOverlays.roundBanner);
     _hideOverlay(GameOverlays.settings);
+    _hideOverlay(GameOverlays.qaTools);
     _showOverlay(GameOverlays.menu);
     _emitState();
   }
@@ -182,6 +173,7 @@ extension ArcaneGameLifecycle on ArcaneGame {
       resumeEngine();
       _hideOverlay(GameOverlays.pause);
       _hideOverlay(GameOverlays.settings);
+      _hideOverlay(GameOverlays.qaTools);
     } else {
       pauseEngine();
       _showOverlay(GameOverlays.pause);
@@ -215,15 +207,17 @@ extension ArcaneGameLifecycle on ArcaneGame {
   void _finishRun({required bool didWin}) {
     if (!running) return;
     running = false;
+    qaFastForward = false;
     won = didWin;
     _upgradeModalOpen = false;
     persistenceError = null;
-    unawaited(_saveScore(_runSequence));
+    if (!practiceRun) unawaited(_saveScore(_runSequence));
     pauseEngine();
     _hideOverlay(GameOverlays.hud);
     _hideOverlay(GameOverlays.pause);
     _hideOverlay(GameOverlays.upgrade);
     _hideOverlay(GameOverlays.roundBanner);
+    _hideOverlay(GameOverlays.qaTools);
     _showOverlay(GameOverlays.gameOver);
     _emitState();
   }

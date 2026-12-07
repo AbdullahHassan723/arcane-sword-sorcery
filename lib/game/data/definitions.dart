@@ -1,6 +1,18 @@
 import 'dart:ui';
 
 import '../game_config.dart';
+import 'weapon_defs.dart';
+
+export 'weapon_defs.dart'
+    show
+        WeaponDef,
+        WeaponProjectileKind,
+        WeaponTargeting,
+        infernoWeapon,
+        magicWeapon,
+        swordWeapon,
+        weaponDefinitions,
+        weaponDefinitionsById;
 
 enum EnemyType { swarmer, bruiser, caster }
 
@@ -86,9 +98,11 @@ class BossDef {
     required this.id,
     required this.name,
     required this.enemyId,
+    required this.spriteSheet,
+    this.frameCount = 2,
     this.healthMultiplier = 10,
     this.damageMultiplier = 2,
-    this.spriteScale = 2,
+    this.spriteScale = 1,
     this.hitRadiusMultiplier = 2,
     this.spriteTier = SpriteSizeTier.large,
   });
@@ -96,6 +110,8 @@ class BossDef {
   final String id;
   final String name;
   final String enemyId;
+  final String spriteSheet;
+  final int frameCount;
   final double healthMultiplier;
   final double damageMultiplier;
   final double spriteScale;
@@ -108,18 +124,21 @@ const bossDefinitions = <BossDef>[
     id: 'iron_warden',
     name: 'Iron Warden',
     enemyId: 'bruiser',
+    spriteSheet: 'boss_iron_warden.png',
     spriteTier: SpriteSizeTier.large,
   ),
   BossDef(
     id: 'void_caster',
     name: 'Void Caster',
     enemyId: 'caster',
+    spriteSheet: 'boss_void_caster.png',
     spriteTier: SpriteSizeTier.huge,
   ),
   BossDef(
     id: 'arcane_sovereign',
     name: 'Arcane Sovereign',
     enemyId: 'bruiser',
+    spriteSheet: 'boss_arcane_sovereign.png',
     spriteTier: SpriteSizeTier.giant,
   ),
 ];
@@ -281,28 +300,6 @@ const discoveryDefinitions = <DiscoveryDef>[
     position: Offset(280, 140),
   ),
 ];
-
-class WeaponDef {
-  const WeaponDef({
-    required this.id,
-    required this.damage,
-    required this.cooldown,
-    this.reach = 0,
-    this.projectiles = 1,
-  });
-
-  final String id;
-  final double damage;
-  final double cooldown;
-  final double reach;
-  final int projectiles;
-}
-
-const swordWeapon = WeaponDef(id: 'sword', damage: 10, cooldown: 1, reach: 96);
-const magicWeapon = WeaponDef(id: 'magic', damage: 8, cooldown: 1.5);
-const infernoWeapon = WeaponDef(id: 'inferno', damage: 18, cooldown: 2.5);
-
-const weaponDefinitions = <WeaponDef>[swordWeapon, magicWeapon, infernoWeapon];
 
 class PlayerBaseStats {
   const PlayerBaseStats({
@@ -603,6 +600,9 @@ abstract final class AssetReferences {
   static const sprites = <String>[
     'bruiser.png',
     'bruiser_sheet.png',
+    'boss_arcane_sovereign.png',
+    'boss_iron_warden.png',
+    'boss_void_caster.png',
     'caster.png',
     'caster_sheet.png',
     'enemy_bolt.png',
@@ -665,11 +665,18 @@ List<String> validateGameDefinitions({
 
   for (final boss in bosses) {
     if (boss.name.trim().isEmpty ||
+        boss.spriteSheet.trim().isEmpty ||
+        boss.frameCount <= 0 ||
         !isFinitePositive(boss.healthMultiplier) ||
         !isFinitePositive(boss.damageMultiplier) ||
         !isFinitePositive(boss.spriteScale) ||
         !isFinitePositive(boss.hitRadiusMultiplier)) {
       errors.add('Boss "${boss.id}" has invalid name or multipliers.');
+    }
+    if (!existingSpriteAssets.contains(boss.spriteSheet)) {
+      errors.add(
+        'Boss "${boss.id}" references missing sprite "${boss.spriteSheet}".',
+      );
     }
     if (!enemiesById.containsKey(boss.enemyId)) {
       errors.add(
@@ -687,13 +694,17 @@ List<String> validateGameDefinitions({
 
   for (final weapon in weapons) {
     if (weapon.id.trim().isEmpty ||
-        !weapon.damage.isFinite ||
-        weapon.damage < 0 ||
-        !weapon.cooldown.isFinite ||
-        weapon.cooldown <= 0 ||
-        !weapon.reach.isFinite ||
-        weapon.reach < 0 ||
-        weapon.projectiles <= 0) {
+        weapon.name.trim().isEmpty ||
+        weapon.tags.isEmpty ||
+        weapon.behaviorId.trim().isEmpty ||
+        !weapon.baseDamage.isFinite ||
+        weapon.baseDamage < 0 ||
+        !weapon.baseCooldown.isFinite ||
+        weapon.baseCooldown < 0 ||
+        weapon.params.values.any((value) => !value.isFinite || value < 0) ||
+        weapon.levelBonuses.values.any(
+          (bonus) => bonus.values.any((value) => !value.isFinite || value < 0),
+        )) {
       errors.add('Weapon "${weapon.id}" has invalid stats.');
     }
   }

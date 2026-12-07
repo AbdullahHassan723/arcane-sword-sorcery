@@ -16,6 +16,7 @@ import 'package:arcane_sword_sorcery/game/data/definitions.dart';
 import 'package:arcane_sword_sorcery/game/game_config.dart';
 import 'package:arcane_sword_sorcery/game/game_models.dart';
 import 'package:arcane_sword_sorcery/game/game_persistence.dart';
+import 'package:arcane_sword_sorcery/game/systems/damage_system.dart';
 import 'package:arcane_sword_sorcery/main.dart';
 
 class _RecordingAudioService implements AudioService {
@@ -51,6 +52,20 @@ Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
   expect(finder, findsOneWidget);
 }
 
+void _dealTestDamage(ArcaneGame game, EnemyComponent enemy, double amount) {
+  game.damage.deal(
+    DamageEvent(
+      target: enemy,
+      amount: amount,
+      tags: const {},
+      sourceWeaponId: 'test',
+      sourcePosition: enemy.position,
+      knockback: 0,
+      knockbackDirection: Vector2.zero(),
+    ),
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -78,6 +93,18 @@ void main() {
     expect(find.text('KILLS 0'), findsOneWidget);
   });
 
+  testWidgets('settings switch has a Material surface', (tester) async {
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('SETTINGS'));
+    await tester.tap(find.text('SETTINGS'));
+    await tester.pump();
+
+    expect(find.text('On-screen virtual joystick'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('F3 toggles the live diagnostics overlay', (tester) async {
     await tester.pumpWidget(
       const ArcaneApp(audioService: SilentAudioService()),
@@ -85,15 +112,49 @@ void main() {
     await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
     await tester.tap(find.text('BEGIN 15-ROUND RUN'));
     await tester.pump();
+    final hudTop = find.byKey(const ValueKey('hud-top-group'));
+    expect(tester.widget<AnimatedPositioned>(hudTop).top, 18);
+
     await tester.sendKeyDownEvent(LogicalKeyboardKey.f3);
     await tester.pump();
 
     expect(find.textContaining('FPS'), findsOneWidget);
+    expect(tester.widget<AnimatedPositioned>(hudTop).top, 78);
 
     await tester.sendKeyUpEvent(LogicalKeyboardKey.f3);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.f3);
     await tester.pump();
     expect(find.textContaining('FPS'), findsNothing);
+    expect(tester.widget<AnimatedPositioned>(hudTop).top, 18);
+  });
+
+  testWidgets('QA tools entry follows the build flag', (tester) async {
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('BEGIN 15-ROUND RUN'));
+    await tester.tap(find.text('BEGIN 15-ROUND RUN'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Pause (Esc / P)'));
+    await tester.pump();
+
+    expect(
+      find.text('QA TOOLS'),
+      GameConfig.qaToolsEnabled ? findsOneWidget : findsNothing,
+    );
+    if (GameConfig.qaToolsEnabled) {
+      await tester.tap(find.text('QA TOOLS'));
+      await tester.pump();
+      expect(
+        find.text('PRACTICE RUN — score and progression will not be saved.'),
+        findsOneWidget,
+      );
+      expect(find.text('SPAWN SWARMER'), findsOneWidget);
+      await tester.ensureVisible(find.text('BACK TO PAUSE'));
+      await tester.tap(find.text('BACK TO PAUSE'));
+      await tester.pump();
+      expect(find.text('PAUSED'), findsOneWidget);
+    }
   });
 
   testWidgets('menu exposes endless mode after its unlock is saved', (
@@ -187,6 +248,43 @@ void main() {
       expect(table.weights.values.reduce((a, b) => a + b), 100);
     }
   });
+
+  test(
+    'bosses use unique sheets and render at their configured sprite tiers',
+    () {
+      expect(
+        bossDefinitions.map((boss) => boss.spriteSheet).toSet(),
+        hasLength(bossDefinitions.length),
+      );
+
+      const expectedSizes = [256.0, 384.0, 512.0];
+      for (var index = 0; index < bossDefinitions.length; index++) {
+        final boss = bossDefinitions[index];
+        expect(boss.frameCount, 2);
+        final pngHeader = ByteData.sublistView(
+          File('assets/images/${boss.spriteSheet}').readAsBytesSync(),
+        );
+        expect(
+          pngHeader.getUint32(16),
+          boss.spriteTier.sourcePixels * boss.frameCount,
+        );
+        expect(pngHeader.getUint32(20), boss.spriteTier.sourcePixels);
+
+        final component = EnemyComponent()
+          ..activate(
+            id: boss.enemyId,
+            bossDefinition: boss,
+            spawnPosition: Vector2(
+              ArcaneGame.arenaCenter.dx,
+              ArcaneGame.arenaCenter.dy,
+            ),
+            round: (index + 1) * GameConfig.bossRoundInterval,
+          );
+        expect(component.size.x, expectedSizes[index]);
+        expect(component.size.y, expectedSizes[index]);
+      }
+    },
+  );
 
   test(
     'foundation schemas accept valid relic, class, arena, and achievement data',
@@ -473,7 +571,7 @@ void main() {
 
     game.update(0);
     final boss = game.currentBoss!;
-    boss.takeHit(boss.health, Vector2.zero(), 0);
+    _dealTestDamage(game, boss, boss.health);
     await Future<void>.delayed(Duration.zero);
 
     expect(game.running, isFalse);
@@ -511,7 +609,7 @@ void main() {
     game.round = 10;
     game.update(0);
 
-    game.currentBoss!.takeHit(game.currentBoss!.health, Vector2.zero(), 0);
+    _dealTestDamage(game, game.currentBoss!, game.currentBoss!.health);
 
     expect(game.round, 11);
     expect(game.bossesDefeated, 1);
@@ -526,7 +624,7 @@ void main() {
           ..startRun(endless: true)
           ..round = 15;
     game.update(0);
-    game.currentBoss!.takeHit(game.currentBoss!.health, Vector2.zero(), 0);
+    _dealTestDamage(game, game.currentBoss!, game.currentBoss!.health);
 
     expect(game.running, isTrue);
     expect(game.won, isFalse);
@@ -609,7 +707,7 @@ void main() {
     final game = ArcaneGame(audioService: const SilentAudioService());
     game.startRun();
     game.hasInferno = true;
-    game.infernoCooldown = 0.01;
+    game.weaponSystem.get(infernoWeapon.id)!.cooldownMultiplier = 0.004;
 
     final clusteredEnemies = game.enemies.take(3).toList();
     for (var i = 0; i < clusteredEnemies.length; i++) {
@@ -1036,9 +1134,10 @@ void main() {
     game
       ..playerMaxHealth = 1e12
       ..playerHealth = 1e12
-      ..damageReduction = 1
-      ..swordDamage = 10000
-      ..swordReach = 2000;
+      ..damageReduction = 1;
+    game.weaponSystem.get(swordWeapon.id)!
+      ..damageMultiplier = 1000
+      ..reachMultiplier = 2000 / playerBaseStats.sword.params['reach']!;
 
     var maxActiveEnemies = 0;
     for (var second = 0; second < GameConfig.maxRounds * 110; second++) {

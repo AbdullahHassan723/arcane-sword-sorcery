@@ -17,6 +17,7 @@ part 'ui/hud_overlay.dart';
 part 'ui/settings_overlay.dart';
 part 'ui/run_overlays.dart';
 part 'ui/debug_overlay.dart';
+part 'ui/qa_tools_overlay.dart';
 
 void main() {
   runApp(const ArcaneApp());
@@ -63,6 +64,8 @@ class _GameShell extends ConsumerWidget {
           GameOverlays.settings: (_, _) => const _SettingsOverlay(),
           GameOverlays.roundBanner: (_, _) => const _RoundBanner(),
           GameOverlays.debug: (_, _) => const _DebugOverlay(),
+          if (GameConfig.qaToolsEnabled)
+            GameOverlays.qaTools: (_, _) => const _QaToolsOverlay(),
         },
         initialActiveOverlays: const [GameOverlays.menu],
       ),

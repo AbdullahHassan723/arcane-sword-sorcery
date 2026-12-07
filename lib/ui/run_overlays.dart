@@ -153,6 +153,18 @@ class _PauseOverlay extends ConsumerWidget {
               style: OutlinedButton.styleFrom(minimumSize: const Size(220, 46)),
               child: const Text('SETTINGS'),
             ),
+            if (GameConfig.qaToolsEnabled) ...[
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: game.openQaTools,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF6CD4FF),
+                  side: const BorderSide(color: Color(0xFF6CD4FF)),
+                  minimumSize: const Size(220, 46),
+                ),
+                child: const Text('QA TOOLS'),
+              ),
+            ],
             const SizedBox(height: 12),
             TextButton(onPressed: game.endRun, child: const Text('QUIT RUN')),
           ],
@@ -307,6 +319,17 @@ class _GameOverOverlay extends ConsumerWidget {
               ),
             ),
             const SizedBox(height: 24),
+            if (hud.practiceRun)
+              const Text(
+                'PRACTICE RUN • RESULTS NOT SAVED',
+                style: TextStyle(
+                  color: Color(0xFFFF9E91),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.2,
+                ),
+              ),
+            if (hud.practiceRun) const SizedBox(height: 8),
             Text(
               'Score ${hud.runScore}',
               style: const TextStyle(

@@ -43,6 +43,14 @@ extension ArcaneGameEffects on ArcaneGame {
     required Vector2 direction,
     Vector2? target,
     double damage = 0,
+    double? speed,
+    double? distance,
+    double? projectileRadius,
+    double? explosionRadius,
+    double? knockback,
+    String? sourceWeaponId,
+    Set<String> damageTags = const {},
+    Vector2? sourcePosition,
   }) {
     final projectile = trySpawnProjectile(
       type: type,
@@ -50,6 +58,14 @@ extension ArcaneGameEffects on ArcaneGame {
       direction: direction,
       target: target,
       damage: damage,
+      speed: speed,
+      distance: distance,
+      projectileRadius: projectileRadius,
+      explosionRadius: explosionRadius,
+      knockback: knockback,
+      sourceWeaponId: sourceWeaponId,
+      damageTags: damageTags,
+      sourcePosition: sourcePosition,
     );
     if (projectile == null) throw const ProjectileCapacityException();
     return projectile;
@@ -61,6 +77,14 @@ extension ArcaneGameEffects on ArcaneGame {
     required Vector2 direction,
     Vector2? target,
     double damage = 0,
+    double? speed,
+    double? distance,
+    double? projectileRadius,
+    double? explosionRadius,
+    double? knockback,
+    String? sourceWeaponId,
+    Set<String> damageTags = const {},
+    Vector2? sourcePosition,
   }) {
     ProjectileComponent? projectile;
     for (final pooled in _projectilePool) {
@@ -89,7 +113,11 @@ extension ArcaneGameEffects on ArcaneGame {
         ),
       };
       _projectilePool.add(projectile);
-      world.add(projectile);
+      if (_updatingComponents) {
+        _pendingProjectileMounts.add(projectile);
+      } else {
+        world.add(projectile);
+      }
     }
 
     projectile.activate(
@@ -98,6 +126,14 @@ extension ArcaneGameEffects on ArcaneGame {
       direction: direction,
       target: target,
       damage: damage,
+      speed: speed,
+      distance: distance,
+      projectileRadius: projectileRadius,
+      explosionRadius: explosionRadius,
+      knockback: knockback,
+      sourceWeaponId: sourceWeaponId,
+      damageTags: damageTags,
+      sourcePosition: sourcePosition,
     );
     projectiles.add(projectile);
     return projectile;
@@ -124,7 +160,15 @@ extension ArcaneGameEffects on ArcaneGame {
     return effect;
   }
 
-  InfernoExplosionComponent spawnInfernoExplosion(Vector2 position) {
+  InfernoExplosionComponent spawnInfernoExplosion(
+    Vector2 position, {
+    double damage = 18,
+    double radius = 120,
+    double knockback = 24,
+    String sourceWeaponId = 'inferno_burst',
+    Set<String> damageTags = const {'arcane', 'fire', 'aoe'},
+    Vector2? sourcePosition,
+  }) {
     InfernoExplosionComponent? effect;
     for (final pooled in _infernoExplosionPool) {
       if (!pooled.active) {
@@ -137,7 +181,15 @@ extension ArcaneGameEffects on ArcaneGame {
       _infernoExplosionPool.add(effect);
       world.add(effect);
     }
-    effect.activate(position);
+    effect.activate(
+      position,
+      damage: damage,
+      radius: radius,
+      knockback: knockback,
+      sourceWeaponId: sourceWeaponId,
+      damageTags: damageTags,
+      sourcePosition: sourcePosition,
+    );
     return effect;
   }
 

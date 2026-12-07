@@ -20,6 +20,7 @@ class _HudOverlay extends ConsumerWidget {
         builder: (context, constraints) {
           final isWide = constraints.maxWidth >= 700;
           final barWidth = (constraints.maxWidth - 36).clamp(0.0, 310.0);
+          final debugHudOffset = hud.debugVisible ? 60.0 : 0.0;
           final vitals = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -114,8 +115,11 @@ class _HudOverlay extends ConsumerWidget {
 
           return Stack(
             children: [
-              Positioned(
-                top: 18,
+              AnimatedPositioned(
+                key: const ValueKey('hud-top-group'),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                top: 18 + debugHudOffset,
                 left: 18,
                 right: 18,
                 child: isWide
@@ -139,7 +143,7 @@ class _HudOverlay extends ConsumerWidget {
               ),
               if (hud.discoveryBannerText != null)
                 Positioned(
-                  top: isWide ? 105 : 205,
+                  top: (isWide ? 105 : 205) + debugHudOffset,
                   left: 0,
                   right: 0,
                   child: IgnorePointer(
@@ -172,7 +176,7 @@ class _HudOverlay extends ConsumerWidget {
                 ),
               if (hud.isBossRound)
                 Positioned(
-                  top: isWide ? 118 : 252,
+                  top: (isWide ? 118 : 252) + debugHudOffset,
                   left: 18,
                   right: 18,
                   child: _BossStatus(hud: hud),

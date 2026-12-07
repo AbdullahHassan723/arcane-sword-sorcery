@@ -39,17 +39,20 @@ class _SettingsOverlay extends ConsumerWidget {
                     game.refreshUi();
                   },
                 ),
-                SwitchListTile(
-                  title: const Text('On-screen virtual joystick'),
-                  subtitle: const Text(
-                    'Always supports WASD & Arrow keys on desktop',
+                Material(
+                  color: Colors.transparent,
+                  child: SwitchListTile(
+                    title: const Text('On-screen virtual joystick'),
+                    subtitle: const Text(
+                      'Always supports WASD & Arrow keys on desktop',
+                    ),
+                    value: hud.touchControlsEnabled,
+                    activeThumbColor: const Color(0xFFF4D35E),
+                    onChanged: (value) {
+                      game.touchControlsEnabled = value;
+                      game.refreshUi();
+                    },
                   ),
-                  value: hud.touchControlsEnabled,
-                  activeThumbColor: const Color(0xFFF4D35E),
-                  onChanged: (value) {
-                    game.touchControlsEnabled = value;
-                    game.refreshUi();
-                  },
                 ),
                 const SizedBox(height: 12),
                 const Text(

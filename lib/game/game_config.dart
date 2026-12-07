@@ -2,6 +2,11 @@ import 'dart:math';
 
 /// Gameplay tuning values kept separate from runtime systems.
 abstract final class GameConfig {
+  static const qaToolsEnabled = bool.fromEnvironment(
+    'ENABLE_QA_TOOLS',
+    defaultValue: false,
+  );
+
   static const maxRounds = 15;
   static const int roundDurationSeconds = 75;
   static const roundBreatherMinSeconds = 3.0;

@@ -3,13 +3,20 @@ part of 'arcane_game.dart';
 typedef _UpgradeEffectHandler = void Function(ArcaneGame game, double value);
 
 final Map<UpgradeEffect, _UpgradeEffectHandler> _upgradeEffectHandlers = {
-  UpgradeEffect.swordDamage: (game, value) => game.swordDamage *= value,
-  UpgradeEffect.swordCooldown: (game, value) => game.swordCooldown *= value,
-  UpgradeEffect.swordReach: (game, value) => game.swordReach *= value,
-  UpgradeEffect.magicDamage: (game, value) => game.magicDamage *= value,
-  UpgradeEffect.magicCooldown: (game, value) => game.magicCooldown *= value,
-  UpgradeEffect.magicProjectiles: (game, value) =>
-      game.magicProjectiles += value.toInt(),
+  UpgradeEffect.swordDamage: (game, value) =>
+      game.weaponSystem.get(swordWeapon.id)!.damageMultiplier *= value,
+  UpgradeEffect.swordCooldown: (game, value) =>
+      game.weaponSystem.get(swordWeapon.id)!.cooldownMultiplier *= value,
+  UpgradeEffect.swordReach: (game, value) =>
+      game.weaponSystem.get(swordWeapon.id)!.reachMultiplier *= value,
+  UpgradeEffect.magicDamage: (game, value) =>
+      _multiplyArcaneWeapons(game, value, damage: true),
+  UpgradeEffect.magicCooldown: (game, value) =>
+      _multiplyArcaneWeapons(game, value, damage: false),
+  UpgradeEffect.magicProjectiles: (game, value) {
+    final magic = game.weaponSystem.get(magicWeapon.id);
+    if (magic != null) magic.projectileBonus += value.toInt();
+  },
   UpgradeEffect.vitality: (game, value) {
     game.playerMaxHealth += value;
     game.playerHealth = min(game.playerMaxHealth, game.playerHealth + value);
@@ -21,6 +28,21 @@ final Map<UpgradeEffect, _UpgradeEffectHandler> _upgradeEffectHandlers = {
   UpgradeEffect.pickupRadius: (game, value) => game.xpPickupRadius *= value,
   UpgradeEffect.xpBonus: (game, value) => game.xpBonus += value,
 };
+
+void _multiplyArcaneWeapons(
+  ArcaneGame game,
+  double value, {
+  required bool damage,
+}) {
+  for (final weapon in game.weaponSystem.ownedWeapons) {
+    if (!weapon.definition.tags.contains('arcane')) continue;
+    if (damage) {
+      weapon.damageMultiplier *= value;
+    } else {
+      weapon.cooldownMultiplier *= value;
+    }
+  }
+}
 
 extension ArcaneGameSystems on ArcaneGame {
   void _trySpawnEnemy() {
@@ -64,134 +86,6 @@ extension ArcaneGameSystems on ArcaneGame {
     position.x = position.x.clamp(32, ArcaneGame.arenaSize.width - 32);
     position.y = position.y.clamp(32, ArcaneGame.arenaSize.height - 32);
     return position;
-  }
-
-  void _updateMagic(double dt) {
-    if (!hasMagic) return;
-
-    if (_magicCasting) {
-      _magicCastTimer -= dt;
-      if (_magicCastTimer <= 0) {
-        _magicCasting = false;
-        _fireMagicBolts();
-      }
-      return;
-    }
-
-    _magicAccumulator += dt;
-    if (_magicAccumulator < magicCooldown) return;
-
-    final hasTarget = enemies.any(
-      (e) => e.active && e.position.distanceTo(player.position) <= 480,
-    );
-    if (!hasTarget) return;
-
-    // 0.1 s hand glow before release
-    _magicAccumulator = 0;
-    _magicCasting = true;
-    _magicCastTimer = 0.1;
-    player.magicGlowTimer = 0.2;
-  }
-
-  void _fireMagicBolts() {
-    final targets =
-        enemies
-            .where(
-              (e) => e.active && e.position.distanceTo(player.position) <= 480,
-            )
-            .toList()
-          ..sort(
-            (a, b) => a.position
-                .distanceTo(player.position)
-                .compareTo(b.position.distanceTo(player.position)),
-          );
-    if (targets.isEmpty) return;
-
-    final targetAngles = targets
-        .map((t) => angleBetween(player.position, t.position))
-        .toList();
-    final launchAngles = computeTwinBoltAngles(targetAngles, magicProjectiles);
-
-    playSfx(GameSfx.magicCast);
-    for (final angle in launchAngles) {
-      final direction = Vector2(cos(angle), sin(angle));
-      trySpawnProjectile(
-        type: ProjectileType.magic,
-        start: player.position + direction * 24,
-        direction: direction,
-      );
-    }
-  }
-
-  void _updateInferno(double dt) {
-    if (!hasInferno) return;
-
-    if (_infernoCasting) {
-      _infernoCastTimer -= dt;
-      if (_infernoCastTimer <= 0) {
-        _infernoCasting = false;
-        _fireInfernoBolt();
-      }
-      return;
-    }
-
-    _infernoAccumulator += dt;
-    if (_infernoAccumulator < infernoCooldown) return;
-
-    final hasTarget = enemies.any(
-      (e) => e.active && e.position.distanceTo(player.position) <= 480,
-    );
-    if (!hasTarget) return;
-
-    // 0.2 s flame gathering in hand before release
-    _infernoAccumulator = 0;
-    _infernoCasting = true;
-    _infernoCastTimer = 0.2;
-    player.infernoGlowTimer = 0.3;
-    playSfx(GameSfx.infernoCast);
-  }
-
-  void _fireInfernoBolt() {
-    const targetRangeSquared = 480 * 480;
-    const neighborRangeSquared = 120 * 120;
-    EnemyComponent? target;
-    var targetNeighborCount = -1;
-    var targetDistanceSquared = double.infinity;
-
-    for (final candidate in enemies) {
-      if (!candidate.active) continue;
-      final distanceSquared = candidate.position.distanceToSquared(
-        player.position,
-      );
-      if (distanceSquared > targetRangeSquared) continue;
-
-      var neighborCount = 0;
-      for (final enemy in enemies) {
-        if (enemy.active &&
-            enemy.position.distanceToSquared(candidate.position) <=
-                neighborRangeSquared) {
-          neighborCount++;
-        }
-      }
-
-      if (neighborCount > targetNeighborCount ||
-          (neighborCount == targetNeighborCount &&
-              distanceSquared < targetDistanceSquared)) {
-        target = candidate;
-        targetNeighborCount = neighborCount;
-        targetDistanceSquared = distanceSquared;
-      }
-    }
-
-    if (target == null) return;
-    final angle = angleBetween(player.position, target.position);
-    final direction = Vector2(cos(angle), sin(angle));
-    trySpawnProjectile(
-      type: ProjectileType.inferno,
-      start: player.position + direction * 30,
-      direction: direction,
-      target: target.position.clone(),
-    );
   }
 
   void _updateBarrier(double dt) {
@@ -297,10 +191,12 @@ extension ArcaneGameSystems on ArcaneGame {
     final available = upgradePool.where((upgrade) {
       final current = upgradeLevels[upgrade.id] ?? 0;
       if (current >= upgrade.maxLevel) return false;
-      if (upgrade.effect == UpgradeEffect.magicDamage ||
-          upgrade.effect == UpgradeEffect.magicCooldown ||
-          upgrade.effect == UpgradeEffect.magicProjectiles) {
+      if (upgrade.effect == UpgradeEffect.magicProjectiles) {
         return hasMagic;
+      }
+      if (upgrade.effect == UpgradeEffect.magicDamage ||
+          upgrade.effect == UpgradeEffect.magicCooldown) {
+        return hasMagic || hasInferno;
       }
       return true;
     }).toList()..shuffle(_random);
@@ -355,9 +251,11 @@ extension ArcaneGameSystems on ArcaneGame {
             _discoveryBannerText = 'DISCOVERED: BASIC MAGIC!';
           case DiscoveryType.strongerSword:
             hasStrongerSword = true;
-            swordDamage *= 1.5;
-            swordReach *= 1.15;
-            swordCooldown *= 0.9;
+            final sword = weaponSystem.get(swordWeapon.id)!;
+            sword
+              ..damageMultiplier *= 1.5
+              ..reachMultiplier *= 1.15
+              ..cooldownMultiplier *= 0.9;
             _discoveryBannerText = 'DISCOVERED: STRONGER SWORD!';
           case DiscoveryType.barrier:
             hasBarrier = true;
