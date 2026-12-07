@@ -24,9 +24,41 @@ enum GameSfx {
 
 /// Abstraction over audio playback so game logic stays testable without native plugins.
 abstract class AudioService {
-  Future<void> init();
+  Future<bool> init();
   void play(GameSfx sfx, {double volume = 1.0});
   Future<void> dispose();
+}
+
+/// Tries a preferred backend and activates [fallback] if it cannot initialize.
+class FallbackAudioService implements AudioService {
+  FallbackAudioService({required this.primary, required this.fallback});
+
+  final AudioService primary;
+  final AudioService fallback;
+  AudioService? _active;
+
+  @override
+  Future<bool> init() async {
+    if (await primary.init()) {
+      _active = primary;
+      return true;
+    }
+
+    debugPrint('Primary audio backend unavailable; trying fallback.');
+    _active = fallback;
+    return fallback.init();
+  }
+
+  @override
+  void play(GameSfx sfx, {double volume = 1.0}) {
+    _active?.play(sfx, volume: volume);
+  }
+
+  @override
+  Future<void> dispose() async {
+    await Future.wait([primary.dispose(), fallback.dispose()]);
+    _active = null;
+  }
 }
 
 /// Production audio service backed by Flame Audio.
@@ -36,10 +68,11 @@ class FlameAudioService implements AudioService {
   final SfxPool _pool = SfxPool();
 
   @override
-  Future<void> init() async {
-    if (_initialized || _disabled) return;
+  Future<bool> init() async {
+    if (_initialized || _disabled) return !_disabled;
     _initialized = true;
     await _preload();
+    return !_disabled;
   }
 
   Future<void> _preload() async {
@@ -77,7 +110,7 @@ class SilentAudioService implements AudioService {
   const SilentAudioService();
 
   @override
-  Future<void> init() async {}
+  Future<bool> init() async => true;
 
   @override
   void play(GameSfx sfx, {double volume = 1.0}) {}

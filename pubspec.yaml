@@ -1,5 +1,5 @@
 name: arcane_sword_sorcery
-description: "A new Flutter project."
+description: "A pixel-art arena survival game built with Flutter and Flame."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev

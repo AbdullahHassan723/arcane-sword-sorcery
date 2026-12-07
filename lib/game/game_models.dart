@@ -2,6 +2,8 @@ import 'dart:math';
 
 import 'package:flame/components.dart';
 
+import 'game_config.dart';
+
 /// Enemy archetypes available in V1.
 enum EnemyType { swarmer, bruiser, caster }
 
@@ -67,12 +69,12 @@ class HudState {
     this.masterVolume = 1.0,
     this.touchControlsEnabled = false,
     this.round = 1,
-    this.roundTimeRemaining = 75,
+    this.roundTimeRemaining = GameConfig.roundDurationSeconds,
     this.elapsedSeconds = 0,
     this.kills = 0,
     this.level = 1,
     this.xp = 0,
-    this.xpForNextLevel = 10,
+    this.xpForNextLevel = GameConfig.initialXpRequirement,
     this.playerHealth = 100,
     this.playerMaxHealth = 100,
     this.hasMagic = false,
@@ -130,27 +132,31 @@ double angleBetween(Vector2 from, Vector2 to) {
 
 /// Computes run score combining kills, survival time, and level reached.
 int computeRunScore(int kills, int elapsedSeconds, int level) {
-  return kills * 10 + elapsedSeconds + max(0, level - 1) * 25;
+  return kills * GameConfig.scorePerKill +
+      elapsedSeconds +
+      max(0, level - 1) * GameConfig.scorePerLevel;
 }
 
 /// Computes XP required for the next level (+25% rounded up).
 int xpRequiredForNextLevel(int currentRequirement) {
-  return (currentRequirement * 1.25).ceil();
+  return (currentRequirement * GameConfig.xpRequirementGrowth).ceil();
 }
 
 /// Computes round health multiplier (+15% per round after round 1).
 double roundHealthMultiplier(int round) {
-  return 1.0 + 0.15 * max(0, round - 1);
+  return 1.0 + GameConfig.enemyHealthGrowthPerRound * max(0, round - 1);
 }
 
 /// Computes round damage multiplier (+8% per round after round 1).
 double roundDamageMultiplier(int round) {
-  return 1.0 + 0.08 * max(0, round - 1);
+  return 1.0 + GameConfig.enemyDamageGrowthPerRound * max(0, round - 1);
 }
 
 /// Computes distance multiplier (+10% per 1000 px from center).
 double distanceScaleMultiplier(double distanceFromCenter) {
-  return 1.0 + (max(0.0, distanceFromCenter) / 1000.0) * 0.1;
+  return 1.0 +
+      (max(0.0, distanceFromCenter) / 1000.0) *
+          GameConfig.enemyDistanceGrowthPer1000;
 }
 
 /// Computes Twin Bolt launch angles.

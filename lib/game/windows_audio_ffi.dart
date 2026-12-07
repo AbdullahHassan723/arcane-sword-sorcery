@@ -11,7 +11,10 @@ import 'audio_service.dart';
 /// Returns a WinMM-backed [AudioService] on Windows, or `null` elsewhere.
 AudioService? createWindowsAudioService() {
   if (!Platform.isWindows) return null;
-  return _WinMmAudioService();
+  return FallbackAudioService(
+    primary: _WinMmAudioService(),
+    fallback: FlameAudioService(),
+  );
 }
 
 final class _WaveFormatEx extends Struct {
@@ -132,10 +135,11 @@ class _WinMmAudioService implements AudioService {
   int _bitsPerSample = 16;
 
   @override
-  Future<void> init() async {
-    if (_initialized || _disabled) return;
+  Future<bool> init() async {
+    if (_initialized || _disabled) return !_disabled;
     _initialized = true;
     await _preload();
+    return !_disabled;
   }
 
   Future<void> _preload() async {

@@ -1,11 +1,11 @@
 {
-    "name": "arcane_sword_sorcery",
-    "short_name": "arcane_sword_sorcery",
+    "name": "Arcane Sword & Sorcery",
+    "short_name": "Arcane Sorcery",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Survive the arena, discover ancient powers, and build your hero.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

@@ -10,7 +10,59 @@ import 'package:arcane_sword_sorcery/game/arcane_game.dart';
 import 'package:arcane_sword_sorcery/game/arcane_components.dart';
 import 'package:arcane_sword_sorcery/game/audio_service.dart';
 import 'package:arcane_sword_sorcery/game/game_models.dart';
+import 'package:arcane_sword_sorcery/game/game_persistence.dart';
 import 'package:arcane_sword_sorcery/main.dart';
+
+class _RecordingAudioService implements AudioService {
+  _RecordingAudioService(this.initializeResult);
+
+  final bool initializeResult;
+  var playCount = 0;
+  var isDisposed = false;
+
+  @override
+  Future<bool> init() async => initializeResult;
+
+  @override
+  void play(GameSfx sfx, {double volume = 1.0}) {
+    playCount++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    isDisposed = true;
+  }
+}
+
+class _MemoryGamePersistence implements GamePersistence {
+  var settingsWriteResult = true;
+  var recordWriteResult = true;
+  final Map<BestRecord, int> savedRecords = {};
+
+  @override
+  Future<GameSettings> loadSettings({
+    required bool defaultTouchControls,
+  }) async => GameSettings(
+    masterVolume: 1.0,
+    touchControlsEnabled: defaultTouchControls,
+  );
+
+  @override
+  Future<BestRecords> loadBestRecords() async =>
+      const BestRecords(highScore: 0, kills: 0, timeSeconds: 0);
+
+  @override
+  Future<bool> saveSettings({
+    required double masterVolume,
+    required bool touchControlsEnabled,
+  }) async => settingsWriteResult;
+
+  @override
+  Future<bool> saveBestRecord(BestRecord record, int value) async {
+    if (recordWriteResult) savedRecords[record] = value;
+    return recordWriteResult;
+  }
+}
 
 Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
   final stopwatch = Stopwatch()..start();
@@ -42,13 +94,55 @@ void main() {
     expect(find.text('BEGIN RUN'), findsOneWidget);
     expect(find.text('SETTINGS'), findsOneWidget);
     expect(find.text('QUIT GAME'), findsOneWidget);
-    expect(find.text('VERSION 1.0.0'), findsOneWidget);
+    expect(find.text('VERSION 1.0.0'), findsNothing);
 
     // Tapping BEGIN RUN starts the run and displays the HUD and Round 1 banner.
     await tester.tap(find.text('BEGIN RUN'));
     await tester.pump();
     expect(find.textContaining('ROUND 1/10'), findsOneWidget);
     expect(find.text('KILLS 0'), findsOneWidget);
+  });
+
+  test(
+    'audio fallback activates when the preferred backend is unavailable',
+    () async {
+      final primary = _RecordingAudioService(false);
+      final fallback = _RecordingAudioService(true);
+      final audio = FallbackAudioService(primary: primary, fallback: fallback);
+
+      expect(await audio.init(), isTrue);
+      audio.play(GameSfx.hit);
+      expect(primary.playCount, 0);
+      expect(fallback.playCount, 1);
+
+      await audio.dispose();
+      expect(primary.isDisposed, isTrue);
+      expect(fallback.isDisposed, isTrue);
+    },
+  );
+
+  test('persistence write failures are reported to the player', () async {
+    final persistence = _MemoryGamePersistence()
+      ..settingsWriteResult = false
+      ..recordWriteResult = false;
+    final game = ArcaneGame(
+      audioService: const SilentAudioService(),
+      persistence: persistence,
+    );
+
+    await expectLater(
+      game.saveSettings(),
+      throwsA(isA<GamePersistenceWriteException>()),
+    );
+
+    game
+      ..startRun()
+      ..kills = 1
+      ..endRun();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(game.persistenceError, contains('may not be retained'));
+    expect(persistence.savedRecords, isEmpty);
   });
 
   test('XP increases level, preserves remainder, and queues multi-levels', () {
