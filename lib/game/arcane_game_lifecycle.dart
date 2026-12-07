@@ -65,18 +65,9 @@ extension ArcaneGameLifecycle on ArcaneGame {
     healthRegen = playerBaseStats.healthRegen;
     damageReduction = playerBaseStats.damageReduction;
     xpBonus = playerBaseStats.xpBonus;
-    swordDamage = playerBaseStats.sword.damage;
-    swordCooldown = playerBaseStats.sword.cooldown;
-    swordReach = playerBaseStats.sword.reach;
-    magicDamage = playerBaseStats.magic.damage;
-    magicCooldown = playerBaseStats.magic.cooldown;
-    magicProjectiles = playerBaseStats.magic.projectiles;
-    hasMagic = false;
+    weaponSystem.reset();
     hasStrongerSword = false;
     hasBarrier = false;
-    hasInferno = false;
-    infernoDamage = playerBaseStats.inferno.damage;
-    infernoCooldown = playerBaseStats.inferno.cooldown;
     barrierHealth = playerBaseStats.barrierHealth;
     barrierMaxHealth = playerBaseStats.barrierHealth;
     barrierBroken = false;
@@ -92,18 +83,12 @@ extension ArcaneGameLifecycle on ArcaneGame {
 
     _spawnAccumulator = 0;
     _roundAccumulator = 0;
-    _magicAccumulator = 0;
-    _infernoAccumulator = 0;
     _elapsedAccumulator = 0;
     _breatherRemaining = 0;
     _roundBannerRemaining = GameConfig.roundBannerSeconds;
     _discoveryBannerText = null;
     _discoveryBannerTimer = 0;
     persistenceError = null;
-    _magicCasting = false;
-    _magicCastTimer = 0;
-    _infernoCasting = false;
-    _infernoCastTimer = 0;
     _shakeTimer = 0;
     _shakeIntensity = 0;
 

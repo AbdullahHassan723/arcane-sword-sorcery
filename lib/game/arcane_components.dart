@@ -9,6 +9,7 @@ import 'audio_service.dart';
 import 'budgets.dart';
 import 'game_config.dart';
 import 'game_models.dart';
+import 'systems/damage_system.dart';
 
 final Paint _pixelPaint = Paint()
   ..filterQuality = FilterQuality.none
@@ -158,6 +159,7 @@ class FloatingTextComponent extends PositionComponent
   final Paint _fadePaint = Paint();
   Paragraph? _paragraph;
   late double life = duration;
+  bool get isExpired => life <= 0;
 
   Paragraph _buildParagraph() {
     final paragraph =
@@ -183,7 +185,6 @@ class FloatingTextComponent extends PositionComponent
     super.update(dt);
     life -= dt;
     position.y -= 38 * dt;
-    if (life <= 0) removeFromParent();
   }
 
   @override
@@ -214,14 +215,12 @@ class PlayerComponent extends PositionComponent
   PlayerComponent()
     : super(size: Vector2.all(64), anchor: Anchor.center, priority: 10);
 
-  double swordTimer = 0;
   double swordAnimation = 0;
   double swordDirection = 0;
-  bool _swordDamageApplied = false;
-  final Set<EnemyComponent> _swordHits = {};
 
   bool facingRight = true;
   bool isMoving = false;
+  final Vector2 aimDirection = Vector2(1, 0);
   double walkAnimTime = 0;
   double hurtFlashTimer = 0;
 
@@ -231,7 +230,6 @@ class PlayerComponent extends PositionComponent
   @override
   void update(double dt) {
     super.update(dt);
-    swordTimer = max(0, swordTimer - dt);
     hurtFlashTimer = max(0, hurtFlashTimer - dt);
     magicGlowTimer = max(0, magicGlowTimer - dt);
     infernoGlowTimer = max(0, infernoGlowTimer - dt);
@@ -244,14 +242,6 @@ class PlayerComponent extends PositionComponent
 
     if (swordAnimation > 0) {
       swordAnimation -= dt;
-      // 0.3s total: 0.1s windup (0.3..0.2), 0.1s active (0.2..0.1), 0.1s recovery (0.1..0.0)
-      if (swordAnimation <= 0.2 &&
-          swordAnimation > 0.1 &&
-          !_swordDamageApplied) {
-        _swordDamageApplied = true;
-        game.playSfx(GameSfx.swordSlash);
-        _damageSwordArc();
-      }
       if (swordAnimation < 0) swordAnimation = 0;
     }
   }
@@ -293,6 +283,7 @@ class PlayerComponent extends PositionComponent
 
     if (move.length2 > 0) {
       isMoving = true;
+      aimDirection.setFrom(move);
       if (swordAnimation <= 0) {
         if (move.x > 0.05) facingRight = true;
         if (move.x < -0.05) facingRight = false;
@@ -305,54 +296,12 @@ class PlayerComponent extends PositionComponent
     }
   }
 
-  /// Triggers automatic sword swing when an enemy is within reach + 32 px lead.
-  void updateSword(double dt) {
-    if (swordTimer > 0 || swordAnimation > 0) return;
-
-    EnemyComponent? target;
-    var nearest = double.infinity;
-    final triggerDistance = game.swordReach + 32;
-    for (final enemy in game.enemies) {
-      if (!enemy.active) continue;
-      final distance = enemy.position.distanceTo(position);
-      if (distance <= triggerDistance && distance < nearest) {
-        nearest = distance;
-        target = enemy;
-      }
-    }
-    if (target == null) return;
-
-    swordDirection = angleBetween(position, target.position);
-    facingRight = cos(swordDirection) >= 0;
-    swordTimer = game.swordCooldown;
-    swordAnimation = 0.3;
-    _swordDamageApplied = false;
-    _swordHits.clear();
-  }
-
-  void _damageSwordArc() {
-    var hitAny = false;
-    for (final enemy in game.enemies) {
-      if (!enemy.active || _swordHits.contains(enemy)) continue;
-      final offset = enemy.position - position;
-      if (isCircleInSector(
-        circleOffset: offset,
-        circleRadius: enemy.hitRadius,
-        sectorRadius: game.swordReach,
-        sectorAngle: swordDirection,
-      )) {
-        _swordHits.add(enemy);
-        final knockDir = offset.length2 > 0
-            ? offset.normalized()
-            : Vector2(1, 0);
-        enemy.takeHit(game.swordDamage, knockDir, 16);
-        hitAny = true;
-      }
-    }
-    if (hitAny) {
-      game.triggerShake(intensity: 4.5, duration: 0.1);
-      game.playSfx(GameSfx.hit);
-    }
+  void beginSwordSwing(double direction) {
+    swordDirection = direction;
+    facingRight = cos(direction) >= 0;
+    swordAnimation = game.weaponSystem
+        .get(swordWeapon.id)!
+        .stat('swingDuration');
   }
 
   @override
@@ -362,10 +311,14 @@ class PlayerComponent extends PositionComponent
 
     // 2. Determine sprite frame (0 idle, 1-2 walk, 3 windup, 4 slash, 5 recovery)
     int frame = 0;
+    final sword = game.weaponSystem.get(swordWeapon.id)!;
+    final swingDuration = sword.stat('swingDuration');
+    final activeEnd = swingDuration - sword.stat('activeDelay');
+    final activeStart = activeEnd - sword.stat('activeDuration');
     if (swordAnimation > 0) {
-      if (swordAnimation > 0.2) {
+      if (swordAnimation > activeEnd) {
         frame = 3; // windup
-      } else if (swordAnimation > 0.1) {
+      } else if (swordAnimation > activeStart) {
         frame = 4; // active slash
       } else {
         frame = 5; // recovery
@@ -438,11 +391,13 @@ class PlayerComponent extends PositionComponent
     }
 
     // 5. Crescent slash overlay sprite during active slash phase (0.20..0.10)
-    if (swordAnimation > 0.08 && swordAnimation <= 0.22) {
+    if (swordAnimation > activeStart && swordAnimation <= activeEnd) {
       final slashFrames = game.slashFrames;
       if (slashFrames.isNotEmpty) {
-        final slashFrame = swordAnimation > 0.14 ? 0 : 1;
-        final slashSize = game.swordReach * 1.45;
+        final slashFrame = swordAnimation > (activeStart + activeEnd) * 0.5
+            ? 0
+            : 1;
+        final slashSize = sword.stat('reach') * 1.45;
         canvas.save();
         canvas.rotate(swordDirection);
         slashFrames[slashFrame % slashFrames.length].render(
@@ -453,10 +408,11 @@ class PlayerComponent extends PositionComponent
         );
         canvas.restore();
       } else {
+        final arc = sword.stat('arcDegrees') * pi / 180;
         canvas.drawArc(
-          Rect.fromCircle(center: Offset.zero, radius: game.swordReach),
-          swordDirection - pi / 3,
-          2 * pi / 3,
+          Rect.fromCircle(center: Offset.zero, radius: sword.stat('reach')),
+          swordDirection - arc / 2,
+          arc,
           false,
           Paint()
             ..color = const Color(0xCCFFF4B8)
@@ -727,7 +683,11 @@ class EnemyComponent extends PositionComponent
   }
 
   /// Applies damage, knockback, white hit flash, floating text, and XP drop on death.
-  void takeHit(double amount, Vector2 knockbackDirection, double knockback) {
+  void applyDamage(
+    double amount,
+    Vector2 knockbackDirection,
+    double knockback,
+  ) {
     if (!active) return;
     health -= amount;
     if (knockbackDirection.length2 > 0) {
@@ -887,6 +847,12 @@ class ProjectileComponent extends PositionComponent
   double damage;
   double speed;
   double distanceRemaining;
+  double projectileRadius = 12;
+  double explosionRadius = 120;
+  double knockback = 24;
+  String? sourceWeaponId;
+  Set<String> damageTags = const {};
+  final Vector2 sourcePosition = Vector2.zero();
   Vector2? target;
   bool exploded = false;
   bool active = true;
@@ -901,6 +867,14 @@ class ProjectileComponent extends PositionComponent
     required Vector2 direction,
     Vector2? target,
     double damage = 0,
+    double? speed,
+    double? distance,
+    double? projectileRadius,
+    double? explosionRadius,
+    double? knockback,
+    String? sourceWeaponId,
+    Set<String> damageTags = const {},
+    Vector2? sourcePosition,
   }) {
     this.type = type;
     position.setFrom(start);
@@ -914,18 +888,24 @@ class ProjectileComponent extends PositionComponent
 
     switch (type) {
       case ProjectileType.magic:
-        this.damage = 8;
-        speed = 480;
-        distanceRemaining = 480;
+        this.damage = damage > 0 ? damage : 8;
+        this.speed = speed ?? 480;
+        distanceRemaining = distance ?? 480;
       case ProjectileType.inferno:
-        this.damage = 18;
-        speed = 360;
+        this.damage = damage > 0 ? damage : 18;
+        this.speed = speed ?? 360;
         distanceRemaining = position.distanceTo(this.target!);
       case ProjectileType.enemy:
         this.damage = damage;
-        speed = 360;
-        distanceRemaining = 640;
+        this.speed = speed ?? 360;
+        distanceRemaining = distance ?? 640;
     }
+    this.projectileRadius = projectileRadius ?? 12;
+    this.explosionRadius = explosionRadius ?? 120;
+    this.knockback = knockback ?? 24;
+    this.sourceWeaponId = sourceWeaponId;
+    this.damageTags = damageTags;
+    this.sourcePosition.setFrom(sourcePosition ?? start);
     size.setValues(
       switch (type) {
         ProjectileType.magic => 32,
@@ -971,7 +951,8 @@ class ProjectileComponent extends PositionComponent
       var contact = false;
       for (final enemy in game.enemies) {
         if (enemy.active &&
-            position.distanceTo(enemy.position) <= 16 + enemy.hitRadius) {
+            position.distanceTo(enemy.position) <=
+                projectileRadius + enemy.hitRadius) {
           contact = true;
           break;
         }
@@ -1011,15 +992,22 @@ class ProjectileComponent extends PositionComponent
     } else if (type == ProjectileType.magic) {
       for (final enemy in game.enemies) {
         if (enemy.active &&
-            position.distanceTo(enemy.position) <= 12 + enemy.hitRadius) {
+            position.distanceTo(enemy.position) <=
+                projectileRadius + enemy.hitRadius) {
           _scratch
             ..setFrom(enemy.position)
             ..sub(position);
           if (_scratch.length2 > 0) _scratch.normalize();
-          enemy.takeHit(
-            game.magicDamage,
-            _scratch.length2 > 0 ? _scratch : direction,
-            8,
+          game.damage.deal(
+            DamageEvent(
+              target: enemy,
+              amount: damage,
+              tags: damageTags,
+              sourceWeaponId: sourceWeaponId ?? 'basic_magic',
+              sourcePosition: sourcePosition,
+              knockback: 8,
+              knockbackDirection: _scratch.length2 > 0 ? _scratch : direction,
+            ),
           );
           game.playSfx(GameSfx.magicHit);
           game.spawnImpactBurst(position);
@@ -1033,7 +1021,15 @@ class ProjectileComponent extends PositionComponent
   void _explodeInferno() {
     if (exploded) return;
     exploded = true;
-    game.spawnInfernoExplosion(position);
+    game.spawnInfernoExplosion(
+      position,
+      damage: damage,
+      radius: explosionRadius,
+      knockback: knockback,
+      sourceWeaponId: sourceWeaponId ?? 'inferno_burst',
+      damageTags: damageTags,
+      sourcePosition: sourcePosition,
+    );
     game.spawnScorchMark(position);
     game.releaseProjectile(this);
   }
@@ -1182,15 +1178,35 @@ class InfernoExplosionComponent extends PositionComponent
   static const double duration = 0.3;
   bool _damageApplied = false;
   bool active = false;
+  double damage = 18;
+  double radius = 120;
+  double knockback = 24;
+  String sourceWeaponId = 'inferno_burst';
+  Set<String> damageTags = const {'arcane', 'fire', 'aoe'};
+  final Vector2 sourcePosition = Vector2.zero();
   final Vector2 _scratch = Vector2.zero();
   final Vector2 _renderOffset = Vector2.zero();
   final Vector2 _renderSize = Vector2.all(240);
 
-  void activate(Vector2 position) {
+  void activate(
+    Vector2 position, {
+    double damage = 18,
+    double radius = 120,
+    double knockback = 24,
+    String sourceWeaponId = 'inferno_burst',
+    Set<String> damageTags = const {'arcane', 'fire', 'aoe'},
+    Vector2? sourcePosition,
+  }) {
     this.position.setFrom(position);
     elapsed = 0;
     _damageApplied = false;
     active = true;
+    this.damage = damage;
+    this.radius = radius;
+    this.knockback = knockback;
+    this.sourceWeaponId = sourceWeaponId;
+    this.damageTags = damageTags;
+    this.sourcePosition.setFrom(sourcePosition ?? position);
   }
 
   void deactivate() {
@@ -1212,13 +1228,23 @@ class InfernoExplosionComponent extends PositionComponent
         _scratch
           ..setFrom(enemy.position)
           ..sub(position);
-        if (_scratch.length <= 120 + enemy.hitRadius) {
+        if (_scratch.length <= radius + enemy.hitRadius) {
           if (_scratch.length2 > 0) {
             _scratch.normalize();
           } else {
             _scratch.setValues(1, 0);
           }
-          enemy.takeHit(game.infernoDamage, _scratch, 24);
+          game.damage.deal(
+            DamageEvent(
+              target: enemy,
+              amount: damage,
+              tags: damageTags,
+              sourceWeaponId: sourceWeaponId,
+              sourcePosition: sourcePosition,
+              knockback: knockback,
+              knockbackDirection: _scratch,
+            ),
+          );
         }
       }
     }
@@ -1242,7 +1268,7 @@ class InfernoExplosionComponent extends PositionComponent
       final alpha = (1.0 - elapsed / duration).clamp(0.0, 1.0);
       canvas.drawCircle(
         Offset.zero,
-        120,
+        radius,
         Paint()..color = Color.fromRGBO(255, 110, 20, alpha * 0.65),
       );
     }

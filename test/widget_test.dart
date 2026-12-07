@@ -16,6 +16,7 @@ import 'package:arcane_sword_sorcery/game/data/definitions.dart';
 import 'package:arcane_sword_sorcery/game/game_config.dart';
 import 'package:arcane_sword_sorcery/game/game_models.dart';
 import 'package:arcane_sword_sorcery/game/game_persistence.dart';
+import 'package:arcane_sword_sorcery/game/systems/damage_system.dart';
 import 'package:arcane_sword_sorcery/main.dart';
 
 class _RecordingAudioService implements AudioService {
@@ -49,6 +50,20 @@ Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
     await tester.pump();
   }
   expect(finder, findsOneWidget);
+}
+
+void _dealTestDamage(ArcaneGame game, EnemyComponent enemy, double amount) {
+  game.damage.deal(
+    DamageEvent(
+      target: enemy,
+      amount: amount,
+      tags: const {},
+      sourceWeaponId: 'test',
+      sourcePosition: enemy.position,
+      knockback: 0,
+      knockbackDirection: Vector2.zero(),
+    ),
+  );
 }
 
 void main() {
@@ -473,7 +488,7 @@ void main() {
 
     game.update(0);
     final boss = game.currentBoss!;
-    boss.takeHit(boss.health, Vector2.zero(), 0);
+    _dealTestDamage(game, boss, boss.health);
     await Future<void>.delayed(Duration.zero);
 
     expect(game.running, isFalse);
@@ -511,7 +526,7 @@ void main() {
     game.round = 10;
     game.update(0);
 
-    game.currentBoss!.takeHit(game.currentBoss!.health, Vector2.zero(), 0);
+    _dealTestDamage(game, game.currentBoss!, game.currentBoss!.health);
 
     expect(game.round, 11);
     expect(game.bossesDefeated, 1);
@@ -526,7 +541,7 @@ void main() {
           ..startRun(endless: true)
           ..round = 15;
     game.update(0);
-    game.currentBoss!.takeHit(game.currentBoss!.health, Vector2.zero(), 0);
+    _dealTestDamage(game, game.currentBoss!, game.currentBoss!.health);
 
     expect(game.running, isTrue);
     expect(game.won, isFalse);
@@ -609,7 +624,7 @@ void main() {
     final game = ArcaneGame(audioService: const SilentAudioService());
     game.startRun();
     game.hasInferno = true;
-    game.infernoCooldown = 0.01;
+    game.weaponSystem.get(infernoWeapon.id)!.cooldownMultiplier = 0.004;
 
     final clusteredEnemies = game.enemies.take(3).toList();
     for (var i = 0; i < clusteredEnemies.length; i++) {
@@ -1036,9 +1051,10 @@ void main() {
     game
       ..playerMaxHealth = 1e12
       ..playerHealth = 1e12
-      ..damageReduction = 1
-      ..swordDamage = 10000
-      ..swordReach = 2000;
+      ..damageReduction = 1;
+    game.weaponSystem.get(swordWeapon.id)!
+      ..damageMultiplier = 1000
+      ..reachMultiplier = 2000 / playerBaseStats.sword.params['reach']!;
 
     var maxActiveEnemies = 0;
     for (var second = 0; second < GameConfig.maxRounds * 110; second++) {

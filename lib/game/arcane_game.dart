@@ -15,6 +15,9 @@ import 'budgets.dart';
 import 'game_config.dart';
 import 'game_models.dart';
 import 'game_persistence.dart';
+import 'systems/damage_system.dart';
+import 'weapons/weapon_context.dart';
+import 'weapons/weapon_system.dart';
 import 'windows_audio_stub.dart'
     if (dart.library.io) 'windows_audio_ffi.dart'
     as windows_audio;
@@ -47,6 +50,9 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   final AudioService _audio;
   final SaveRepository _saveRepository;
   final Random _random;
+  final WeaponSystem weaponSystem = WeaponSystem();
+  final DamageSystem damage = DamageSystem();
+  late final WeaponContext weaponContext = WeaponContext(this);
 
   late PlayerComponent player;
   final List<EnemyComponent> enemies = [];
@@ -114,20 +120,12 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   double damageReduction = playerBaseStats.damageReduction;
   double xpBonus = playerBaseStats.xpBonus;
 
-  double swordDamage = playerBaseStats.sword.damage;
-  double swordCooldown = playerBaseStats.sword.cooldown;
-  double swordReach = playerBaseStats.sword.reach;
-
-  double magicDamage = playerBaseStats.magic.damage;
-  double magicCooldown = playerBaseStats.magic.cooldown;
-  int magicProjectiles = playerBaseStats.magic.projectiles;
-  bool hasMagic = false;
+  bool get hasMagic => weaponSystem.has(magicWeapon.id);
+  set hasMagic(bool value) => _setDiscoveredWeapon(magicWeapon.id, value);
   bool hasStrongerSword = false;
   bool hasBarrier = false;
-  bool hasInferno = false;
-
-  double infernoCooldown = playerBaseStats.inferno.cooldown;
-  double infernoDamage = playerBaseStats.inferno.damage;
+  bool get hasInferno => weaponSystem.has(infernoWeapon.id);
+  set hasInferno(bool value) => _setDiscoveredWeapon(infernoWeapon.id, value);
 
   double barrierHealth = playerBaseStats.barrierHealth;
   double barrierMaxHealth = playerBaseStats.barrierHealth;
@@ -144,8 +142,6 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   double animClock = 0;
   double _spawnAccumulator = 0;
   double _roundAccumulator = 0;
-  double _magicAccumulator = 0;
-  double _infernoAccumulator = 0;
   double _elapsedAccumulator = 0;
   double _breatherRemaining = 0;
   double _roundBannerRemaining = 0;
@@ -154,12 +150,6 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   bool _bossRoundCleared = false;
   String? _discoveryBannerText;
   double _discoveryBannerTimer = 0;
-
-  // Cast windup state (Basic Magic: 0.1s glow then release; Inferno: 0.2s windup then release)
-  bool _magicCasting = false;
-  double _magicCastTimer = 0;
-  bool _infernoCasting = false;
-  double _infernoCastTimer = 0;
 
   // Screen shake state
   double _shakeIntensity = 0;
@@ -171,6 +161,8 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
   double _debugFrameTimeAverage = 0;
   double _debugSyncAccumulator = 0;
   bool _upgradeModalOpen = false;
+  bool _updatingComponents = false;
+  final List<ProjectileComponent> _pendingProjectileMounts = [];
   String? persistenceError;
   int _runSequence = 0;
 
@@ -186,6 +178,28 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
       kIsWeb ? GameBudgets.webEnemies : GameBudgets.nativeEnemies;
   bool get pausedForUpgrade =>
       _upgradeModalOpen || overlays.isActive(GameOverlays.upgrade);
+
+  void _setDiscoveredWeapon(String id, bool discovered) {
+    if (!discovered) {
+      weaponSystem.remove(id);
+      return;
+    }
+    if (weaponSystem.has(id)) return;
+    final weapon = weaponSystem.grant(id);
+    if (weapon.definition.tags.contains('arcane')) {
+      weapon.damageMultiplier *= pow(
+        1.2,
+        upgradeLevels['arcane'] ?? 0,
+      ).toDouble();
+      weapon.cooldownMultiplier *= pow(
+        0.9,
+        upgradeLevels['quick'] ?? 0,
+      ).toDouble();
+    }
+    if (id == magicWeapon.id) {
+      weapon.projectileBonus += upgradeLevels['twin'] ?? 0;
+    }
+  }
 
   void _showOverlay(String name) {
     if (overlays.registeredOverlays.contains(name)) {
@@ -516,7 +530,17 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
           : _debugFrameTimeAverage * 0.9 + dt * 0.1;
     }
     if (running) _rebuildEnemyGrid();
-    super.update(dt);
+    _updatingComponents = true;
+    try {
+      super.update(dt);
+    } finally {
+      _updatingComponents = false;
+    }
+    for (final projectile in _pendingProjectileMounts) {
+      world.add(projectile);
+    }
+    _pendingProjectileMounts.clear();
+    _removeExpiredFloatingTexts();
     if (!running) {
       if (overlays.isActive(GameOverlays.debug)) {
         _debugSyncAccumulator += dt;
@@ -601,9 +625,7 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
 
     final movementKeys = HardwareKeyboard.instance.logicalKeysPressed;
     player.updateMovement(movementKeys, joystickInput, moveSpeed, dt);
-    player.updateSword(dt);
-    _updateMagic(dt);
-    _updateInferno(dt);
+    weaponSystem.update(weaponContext, dt);
     _updateBarrier(dt);
     _updateTouchDamage();
     _collectGems(dt);
@@ -615,6 +637,16 @@ class ArcaneGame extends FlameGame with ChangeNotifier, KeyboardEvents {
     if (_uiSyncAccumulator >= 0.08) {
       _uiSyncAccumulator = 0;
       _emitState();
+    }
+  }
+
+  void _removeExpiredFloatingTexts() {
+    final expired = world.children
+        .query<FloatingTextComponent>()
+        .where((text) => text.isExpired)
+        .toList();
+    for (final text in expired) {
+      text.removeFromParent();
     }
   }
 

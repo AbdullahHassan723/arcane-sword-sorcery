@@ -28,6 +28,11 @@ export 'data/definitions.dart'
         Upgrade,
         UpgradeEffect,
         WeaponDef,
+        WeaponProjectileKind,
+        WeaponTargeting,
+        infernoWeapon,
+        magicWeapon,
+        swordWeapon,
         achievementDefinitions,
         arenaDefinitions,
         bossDefinitions,
@@ -43,6 +48,7 @@ export 'data/definitions.dart'
         spawnTable,
         upgradePool,
         weaponDefinitions,
+        weaponDefinitionsById,
         validateGameDefinitions;
 
 /// Identifiers for Flame widget overlays.
