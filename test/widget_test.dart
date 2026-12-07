@@ -93,6 +93,18 @@ void main() {
     expect(find.text('KILLS 0'), findsOneWidget);
   });
 
+  testWidgets('settings switch has a Material surface', (tester) async {
+    await tester.pumpWidget(
+      const ArcaneApp(audioService: SilentAudioService()),
+    );
+    await _pumpUntilFound(tester, find.text('SETTINGS'));
+    await tester.tap(find.text('SETTINGS'));
+    await tester.pump();
+
+    expect(find.text('On-screen virtual joystick'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('F3 toggles the live diagnostics overlay', (tester) async {
     await tester.pumpWidget(
       const ArcaneApp(audioService: SilentAudioService()),
